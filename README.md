@@ -31,7 +31,7 @@ Regola d'oro in fase iniziale: testare sempre prima su emulatore/VM (QEMU, GDB, 
 
 - **Linguaggi del kernel:** Assembly (NASM/GAS) per bootstrap, registri, interrupt e *context switch*; **C** o **Rust** in modalità *freestanding* / `no_std` (senza dipendere dalla `libc` dell'host).
 - **Toolchain:** *cross-compiler* dedicato (es. `x86_64-elf` o `i686-elf`) oppure toolchain Rust `no_std`, *linker* (`ld` o `lld`) con **linker script** (`.ld`) e *build system* (`Makefile` / `CMake` / script).
-- **Google Drive:** cartella del progetto Progetto Sistema Operativo per raccogliere documenti, guide, appunti e file futuri.
+- **Repository GitHub:** CelestialCorp/GingerOS per codice sorgente, *build system*, *script* e cronologia commit del sistema operativo.
 - **Test e debug:** **QEMU** per esecuzione rapida e log su porta seriale (`COM1`), **GDB** collegato a QEMU (`-s -S`) per breakpoint e ispezione registri/memoria, **Bochs** per log CPU dettagliati, **VirtualBox/VMware** per test su hypervisor.
 - **Struttura repository suggerita:**
     - `boot/` — codice di avvio / configurazione bootloader
@@ -72,7 +72,9 @@ Regola d'oro in fase iniziale: testare sempre prima su emulatore/VM (QEMU, GDB, 
 
 > 
 > 
-> - **2026-12-06 — Fase 7 (avanzamento parziale, resta aperta):** preparato l'avvio BIOS/Legacy con GRUB tramite `grub.cfg` (caricamento kernel Multiboot) e aggiunti i target `bios-iso` e `run-iso` al `Makefile` mantenendo il disco FAT16 di test sul primary master per il driver ATA. Verificata la build con `make -C myos clean all image`, il formato ELF32/i386 del kernel e la presenza dell'header Multiboot v1 all'offset 4096 (entro i primi 8 KiB) con checksum valido. Generazione e avvio dell'ISO non eseguiti in questo ambiente per mancanza di `grub-mkrescue`, `grub-file` e `xorriso`; nessuna scrittura su dispositivi fisici né test su hardware reale. Limiti noti: driver di storage limitato a IDE legacy primary-master (nessun supporto diretto per dischi USB o controller AHCI) e avvio UEFI puro non previsto.
+> - **2026-12-06 — Ispezione tecnica e audit coerenza roadmap:** riscontrate incongruenze tra la descrizione della Fase 6 (che cita FAT32 e shell in *user space*, mentre l'implementazione attuale usa FAT16 e shell in kernel), lo stato della Fase 7 (avviata con `grub.cfg` e target ISO, ma segnata come non spuntata) e la necessità di separare il *context switch* su un modulo dedicato (es. `task.s`) e chiarire la posizione di `ata.h`/`shell.h`. Allineate le voci e pianificati i prossimi interventi tecnici.
+> - **2026-12-06 — Ispezione tecnica e audit coerenza roadmap:** riscontrate incongruenze tra la descrizione della Fase 6 (che cita FAT32 e shell in *user space*, mentre l'implementazione attuale usa FAT16 e shell in kernel), lo stato della Fase 7 (avviata con `grub.cfg` e target ISO, ma segnata come non spuntata) e la necessità di separare il *context switch* su un modulo dedicato (es. `task.s`) e chiarire la posizione di `ata.h`/`shell.h`. Allineate le voci e pianificati i prossimi interventi tecnici.
+> - **2026-12-06 — Archivio `codespaces-blank-main.zip` analizzato:** ispezionata la struttura dell'archivio (81 voci, ~17,0 MB non compressi) con directory `myos/` completa di sorgenti in `boot/`, `drivers/`, `fs/`, `include/`, `kernel/`, `tools/`, `Makefile`, `linker.ld` e artefatti compilati in `build/` (inclusi `kernel.elf` da 47.656 byte e `disk.img` da 16.777.216 byte); nota tecnica: nell'archivio `ata.h` e `shell.h` risultano in `drivers/` e `include/` e mancano file `task.s` o cartelle `user/` dedicate, mentre i contenuti interni dei singoli file non sono visibili dalla sola intestazione del pacchetto.
 > - **2026-12-06 — Nuovo piano di miglioramento aggiunto:** definita la **Fase 8** nella roadmap per consolidare stabilità, funzionalità file system/user-space e moduli avanzati, integrato il backlog con qualità del codice/test automatizzati e aggiunto un piano d'azione per i prossimi step (1. completare e testare l'avvio ISO/GRUB; 2. estendere VFS/FAT con scrittura file e navigazione directory; 3. rafforzare isolamento user-space e syscall; 4. introdurre test automatici su QEMU).
 > - **2026-12-06 — Fase 6 completata:** integrati driver ATA PIO (`ata.c`), VFS (`vfs.c`), FAT16 (`fat.c`) e shell interattiva (`shell.c`); generata immagine di test FAT16 tramite `mkdisk.py` e collegata al target `run` del `Makefile`; input da tastiera gestito tramite coda non bloccante; implementati i comandi `help`, `clear`, `meminfo`, `ps`, `ls`, `cat` ed `echo`. Verificato `make -C myos clean all image` con `-Wall -Wextra -Werror`; su QEMU confermati rilevamento ATA con firma `0xAA55`, mount FAT16, comandi `help`, `ls`, `cat /HELLO.TXT`, lettura file in sottocartella, `meminfo`, `ps` e continuità dei tick PIT.
 > - **2026-12-06 — Fase 5 completata:** implementati `task.c`, `switch.s` e `syscall.c` con le relative API in `task.h` e `syscall.h`; il kernel crea il thread `idle` e tre thread di test con preemption tramite PIT, cessione cooperativa tramite `SYS_YIELD`, liberazione sicura degli stack dei thread terminati ed invio dell'EOI nell'IRQ prima di poter causare uno switch; aggiunto `int 0x80` con gate `DPL 3` in `idt.c` e stub in `interrupts.s`; il dispatcher supporta `SYS_WRITE`, `SYS_GET_TICKS`, `SYS_YIELD` e `SYS_EXIT` con validazione di indirizzo e lunghezza per le scritture; aggiornati `kernel.c`, `irq.c`, `pit.c`, `serial.c` e `Makefile`. Verificata build pulita con `-Wall -Wextra -Werror`; su QEMU osservati thread alternati, test syscall superati, tick PIT continui, ricezione di `sendkey q` durante il multitasking e terminazione QEMU per timeout a kernel attivo; in GDB raggiunti breakpoint in `context_switch` e `syscall_handler` con stack differenti tra gli switch e frame syscall con `EAX=1` e vettore `0x80`.
@@ -83,4 +85,23 @@ Regola d'oro in fase iniziale: testare sempre prima su emulatore/VM (QEMU, GDB, 
 > - **2026-12-06 — Fase 0 completata:** in `myos/` sono presenti boot Assembly aggiornato, kernel C, `linker.ld`, `Makefile` e cartella `include/`. `make -C myos clean all` compila senza warning generando `kernel.elf`. Verificato su QEMU (ELF Multiboot accettato e sistema in esecuzione) e tramite GDB (raggiunto `kernel_main` e verificato testo scritto nella memoria VGA).
 
 > Spazio per annotare idee al volo, bug incontrati su QEMU/GDB, decisioni di design (es. scelta tra C e Rust o bootloader Limine vs GRUB) e progressi per fase.
->
+> 
+
+## 6. Checklist dettagliata per modulo (Priorità e Milestone)
+
+| Modulo / Area | Priorità | Milestone target | Attività chiave |
+| --- | --- | --- | --- |
+| **Boot & ISO GRUB (Fase 7)** | **P1 — Alta** | **M1: ISO BIOS/Legacy avviabile su QEMU** |   • [ ] Verificare presenza e funzionalità di `grub-mkrescue`, `grub-file` e `xorriso` nell'ambiente di build
+  • [ ] Generare l'ISO tramite target `bios-iso` e testare l'avvio con `run-iso` su QEMU mantenendo il disco FAT16 su primary master
+  • [ ] Documentare limiti noti (IDE legacy primary-master, assenza AHCI/USB diretto e UEFI puro) e definire criteri per test su chiavetta/hardware reale |
+| **Storage, VFS & FAT (Fase 8)** | **P1 — Alta** | **M2: Lettura/scrittura file e navigazione directory su FAT** |   • [ ] Estendere il VFS con operazioni di scrittura, creazione/rimozione file e navigazione gerarchica delle directory (`cd`, `mkdir`, `rm`, `touch` o equivalenti)
+  • [ ] Implementare scrittura e allocazione cluster in `fat.c` con aggiornamento coerente della FAT e delle directory entry
+  • [ ] Aggiornare `mkdisk.py` e testare persistenza e coerenza dei dati su QEMU dopo riavvio |
+| **User Space, Ring 3 & Syscall** | **P1 — Alta** | **M3: Isolamento Ring 0 / Ring 3 e syscall sicure** |   • [ ] Separare nettamente spazi di indirizzamento e privilegi tra *kernel space* e *user space* (*ring 0* / *ring 3*)
+  • [ ] Rafforzare la validazione di puntatori, lunghezze e permessi sulle *system call* (inclusa `int 0x80` / `SYS_*`) per impedire accessi arbitrari alla memoria del kernel
+  • [ ] Gestire in modo controllato violazioni d'accesso e terminazione sicura dei task/processi in *user space* |
+| **Test Automatizzati & Diagnostica** | **P2 — Media** | **M4: Suite di test ripetibili su QEMU + `panic` leggibile** |   • [ ] Introdurre script/target di test automatici su QEMU (boot, eccezioni, memoria/heap, scheduler/syscall, VFS/FAT, shell) con esito deterministico
+  • [ ] Aggiungere `panic` leggibile con dump registri, *stack trace* e log su seriale (`COM1`) + VGA
+  • [ ] Integrare i test nella routine di build (`Makefile`) per intercettare regressioni prima del commit |
+| **Reti & Grafica (Fase 8 / Futuro)** | **P3 — Bassa** | **M5: Prototipo base di rete o console framebuffer** |   • [ ] Valutare e prototipare uno stack/driver di rete minimale (es. ARP/ICMP/UDP/TCP) oppure console testuale su framebuffer con font bitmap
+  • [ ] Verificare stabilità e assenza di regressioni sulle funzionalità core del kernel |
