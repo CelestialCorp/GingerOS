@@ -56,8 +56,8 @@ def main():
     boot[510:512] = b"\x55\xAA"
 
     fat = bytearray(FAT_SECTORS * SECTOR_SIZE)
-    struct.pack_into("<HHHHH", fat, 0, 0xFFF8, 0xFFFF,
-                     0xFFFF, 0xFFFF, 0xFFFF)
+    struct.pack_into("<HHHHHH", fat, 0, 0xFFF8, 0xFFFF,
+                     0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF)
     for copy in range(FAT_COUNT):
         start = (FAT_START + copy * FAT_SECTORS) * SECTOR_SIZE
         image[start:start + len(fat)] = fat
@@ -68,6 +68,10 @@ def main():
     root = ROOT_START * SECTOR_SIZE
     image[root:root + 32] = hello_entry
     image[root + 32:root + 64] = folder_entry
+
+    persist = b"Persistent FAT16 test data.\n"
+    persist_entry = directory_entry(b"PERSIST TXT", 0x20, 5, len(persist))
+    image[root + 64:root + 96] = persist_entry
 
     hello_offset = cluster_lba(2) * SECTOR_SIZE
     image[hello_offset:hello_offset + len(hello)] = hello
@@ -83,6 +87,9 @@ def main():
 
     nested_offset = cluster_lba(4) * SECTOR_SIZE
     image[nested_offset:nested_offset + len(nested)] = nested
+
+    persist_offset = cluster_lba(5) * SECTOR_SIZE
+    image[persist_offset:persist_offset + len(persist)] = persist
 
     with open(image_path, "wb") as disk:
         disk.write(image)

@@ -21,6 +21,9 @@ typedef int32_t (*vfs_write_fn)(vfs_node_t* node, uint32_t offset,
                                 uint32_t length, const uint8_t* buffer);
 typedef vfs_node_t* (*vfs_readdir_fn)(vfs_node_t* node, uint32_t index);
 typedef vfs_node_t* (*vfs_finddir_fn)(vfs_node_t* node, const char* name);
+typedef int (*vfs_create_fn)(vfs_node_t* node, const char* name);
+typedef int (*vfs_mkdir_fn)(vfs_node_t* node, const char* name);
+typedef int (*vfs_unlink_fn)(vfs_node_t* node, const char* name);
 typedef void (*vfs_release_fn)(vfs_node_t* node);
 typedef void (*vfs_list_callback_t)(const vfs_node_t* node, void* context);
 
@@ -33,6 +36,9 @@ struct vfs_node {
     vfs_write_fn write;
     vfs_readdir_fn readdir;
     vfs_finddir_fn finddir;
+    vfs_create_fn create;
+    vfs_mkdir_fn mkdir;
+    vfs_unlink_fn unlink;
     vfs_release_fn release;
     void* fs_private;
 };
@@ -45,5 +51,8 @@ int32_t vfs_write(int fd, const void* buffer, uint32_t length);
 int vfs_close(int fd);
 int vfs_list(const char* path, vfs_list_callback_t callback, void* context);
 int vfs_file_size(int fd, uint32_t* size);
+int vfs_create(const char* path);
+int vfs_mkdir(const char* path);
+int vfs_unlink(const char* path);
 
 #endif

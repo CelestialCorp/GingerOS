@@ -17,6 +17,8 @@
 #define SHELL_MAX_ARGS  16U
 #define SHELL_IO_SIZE   128U
 
+static char shell_cwd[VFS_NAME_MAX] = "/";
+
 static void shell_write_bytes(const char* text, size_t length) {
     size_t offset = 0;
 
@@ -84,9 +86,15 @@ static void command_help(void) {
     shell_write("clear    - clear VGA screen\n");
     shell_write("meminfo  - memory and heap statistics\n");
     shell_write("ps       - list tasks\n");
-    shell_write("ls [path]- list directory entries\n");
-    shell_write("cat path - print a text file\n");
-    shell_write("echo text- print text\n");
+    shell_write("ls [path]          - list directory entries\n");
+    shell_write("cd [path]          - change directory\n");
+    shell_write("pwd                - print working directory\n");
+    shell_write("cat <path>         - print a text file\n");
+    shell_write("touch <path>       - create an empty file\n");
+    shell_write("mkdir <path>       - create a directory\n");
+    shell_write("rm <path>          - remove a file or empty directory\n");
+    shell_write("write <path> <text> - write text to a file\n");
+    shell_write("echo <text> [> file] - print text or redirect\n");
 }
 
 static void command_meminfo(void) {
@@ -146,15 +154,101 @@ static void list_entry(const vfs_node_t* node, void* context) {
     shell_write("\n");
 }
 
+static void shell_resolve_path(const char* path, char output[VFS_NAME_MAX]) {
+    char combined[VFS_NAME_MAX];
+    size_t combined_length = 0;
+
+    if (path != NULL && path[0] == '/') {
+        while (path[combined_length] != '\0' &&
+               combined_length + 1U < sizeof(combined)) {
+            combined[combined_length] = path[combined_length];
+            combined_length++;
+        }
+    } else {
+        size_t i = 0;
+        while (shell_cwd[i] != '\0' &&
+               combined_length + 1U < sizeof(combined)) {
+            combined[combined_length++] = shell_cwd[i++];
+        }
+        if (combined_length == 0 ||
+            combined[combined_length - 1U] != '/') {
+            if (combined_length + 1U < sizeof(combined)) {
+                combined[combined_length++] = '/';
+            }
+        }
+        if (path != NULL) {
+            size_t i = 0;
+            while (path[i] != '\0' &&
+                   combined_length + 1U < sizeof(combined)) {
+                combined[combined_length++] = path[i++];
+            }
+        }
+    }
+    combined[combined_length] = '\0';
+
+    output[0] = '/';
+    size_t output_length = 1;
+    size_t cursor = 0;
+    while (combined[cursor] != '\0') {
+        while (combined[cursor] == '/') {
+            cursor++;
+        }
+        if (combined[cursor] == '\0') {
+            break;
+        }
+        size_t start = cursor;
+        while (combined[cursor] != '\0' && combined[cursor] != '/') {
+            cursor++;
+        }
+        size_t length = cursor - start;
+        if (length == 1 && combined[start] == '.') {
+            continue;
+        }
+        if (length == 2 && combined[start] == '.' &&
+            combined[start + 1U] == '.') {
+            if (output_length > 1) {
+                while (output_length > 1 &&
+                       output[output_length - 1U] != '/') {
+                    output_length--;
+                }
+                if (output_length > 1) {
+                    output_length--;
+                }
+            }
+            continue;
+        }
+        if (output_length > 1) {
+            output[output_length++] = '/';
+        }
+        if (length + output_length + 1U > VFS_NAME_MAX) {
+            output[0] = '/';
+            output[1] = '\0';
+            return;
+        }
+        for (size_t i = 0; i < length; i++) {
+            output[output_length++] = combined[start + i];
+        }
+    }
+    if (output_length == 1) {
+        output[1] = '\0';
+    } else {
+        output[output_length] = '\0';
+    }
+}
+
 static void command_ls(const char* path) {
-    if (vfs_list(path, list_entry, NULL) != 0) {
+    char resolved[VFS_NAME_MAX];
+    shell_resolve_path(path, resolved);
+    if (vfs_list(resolved, list_entry, NULL) != 0) {
         shell_write("ls: directory unavailable\n");
     }
 }
 
 static void command_cat(const char* path) {
     uint8_t buffer[SHELL_IO_SIZE];
-    int fd = vfs_open(path, O_RDONLY);
+    char resolved[VFS_NAME_MAX];
+    shell_resolve_path(path, resolved);
+    int fd = vfs_open(resolved, O_RDONLY);
     if (fd < 0) {
         shell_write("cat: file not found or unreadable\n");
         return;
@@ -177,6 +271,48 @@ static void command_cat(const char* path) {
 }
 
 static void command_echo(char* const arguments[], size_t count) {
+    size_t redirect = count;
+    for (size_t i = 1; i < count; i++) {
+        if (arguments[i][0] == '>' && arguments[i][1] == '\0') {
+            redirect = i;
+            break;
+        }
+    }
+
+    if (redirect != count) {
+        if (redirect == 1 || redirect + 1U >= count) {
+            shell_write("usage: echo <text> > <path>\n");
+            return;
+        }
+        char resolved[VFS_NAME_MAX];
+        shell_resolve_path(arguments[redirect + 1U], resolved);
+        int fd = vfs_open(resolved, O_WRONLY);
+        if (fd < 0) {
+            if (vfs_create(resolved) != 0) {
+                shell_write("echo: cannot create file\n");
+                return;
+            }
+            fd = vfs_open(resolved, O_WRONLY);
+        }
+        if (fd < 0) {
+            shell_write("echo: cannot create file\n");
+            return;
+        }
+        for (size_t i = 1; i < redirect; i++) {
+            if (i != 1) {
+                (void)vfs_write(fd, " ", 1);
+            }
+            size_t length = 0;
+            while (arguments[i][length] != '\0') {
+                length++;
+            }
+            (void)vfs_write(fd, arguments[i], (uint32_t)length);
+        }
+        (void)vfs_write(fd, "\n", 1);
+        (void)vfs_close(fd);
+        return;
+    }
+
     for (size_t i = 1; i < count; i++) {
         if (i != 1) {
             shell_write(" ");
@@ -184,6 +320,78 @@ static void command_echo(char* const arguments[], size_t count) {
         shell_write(arguments[i]);
     }
     shell_write("\n");
+}
+
+static void command_pwd(void) {
+    shell_write(shell_cwd);
+    shell_write("\n");
+}
+
+static void command_cd(const char* path) {
+    char resolved[VFS_NAME_MAX];
+    shell_resolve_path(path == NULL ? "/" : path, resolved);
+    if (vfs_list(resolved, list_entry, NULL) != 0) {
+        shell_write("cd: directory unavailable\n");
+        return;
+    }
+    size_t i = 0;
+    while (resolved[i] != '\0' && i + 1U < sizeof(shell_cwd)) {
+        shell_cwd[i] = resolved[i];
+        i++;
+    }
+    shell_cwd[i] = '\0';
+}
+
+static void command_touch(const char* path) {
+    char resolved[VFS_NAME_MAX];
+    shell_resolve_path(path, resolved);
+    if (vfs_create(resolved) != 0) {
+        shell_write("touch: cannot create file\n");
+    }
+}
+
+static void command_write(const char* path, char* const arguments[],
+                          size_t count) {
+    char resolved[VFS_NAME_MAX];
+    int fd;
+    shell_resolve_path(path, resolved);
+    fd = vfs_open(resolved, O_WRONLY);
+    if (fd < 0) {
+        if (vfs_create(resolved) != 0 ||
+            (fd = vfs_open(resolved, O_WRONLY)) < 0) {
+            shell_write("write: cannot create file\n");
+            return;
+        }
+    }
+    for (size_t i = 2; i < count; i++) {
+        size_t length = 0;
+        if (i != 2) {
+            (void)vfs_write(fd, " ", 1);
+        }
+        while (arguments[i][length] != '\0') {
+            length++;
+        }
+        if (length != 0) {
+            (void)vfs_write(fd, arguments[i], (uint32_t)length);
+        }
+    }
+    (void)vfs_close(fd);
+}
+
+static void command_mkdir(const char* path) {
+    char resolved[VFS_NAME_MAX];
+    shell_resolve_path(path, resolved);
+    if (vfs_mkdir(resolved) != 0) {
+        shell_write("mkdir: cannot create directory\n");
+    }
+}
+
+static void command_rm(const char* path) {
+    char resolved[VFS_NAME_MAX];
+    shell_resolve_path(path, resolved);
+    if (vfs_unlink(resolved) != 0) {
+        shell_write("rm: cannot remove file or directory\n");
+    }
 }
 
 static void execute_command(char* line) {
@@ -200,8 +408,16 @@ static void execute_command(char* line) {
         }
 
         arguments[count++] = cursor;
-        while (*cursor != '\0' && *cursor != ' ' && *cursor != '\t') {
+        if (*cursor == '"') {
             cursor++;
+            arguments[count - 1U] = cursor;
+            while (*cursor != '\0' && *cursor != '"') {
+                cursor++;
+            }
+        } else {
+            while (*cursor != '\0' && *cursor != ' ' && *cursor != '\t') {
+                cursor++;
+            }
         }
         if (*cursor != '\0') {
             *cursor++ = '\0';
@@ -221,12 +437,40 @@ static void execute_command(char* line) {
     } else if (text_equal(arguments[0], "ps")) {
         command_ps();
     } else if (text_equal(arguments[0], "ls")) {
-        command_ls(count > 1 ? arguments[1] : "/");
+        command_ls(count > 1 ? arguments[1] : shell_cwd);
+    } else if (text_equal(arguments[0], "cd")) {
+        command_cd(count > 1 ? arguments[1] : "/");
+    } else if (text_equal(arguments[0], "pwd")) {
+        command_pwd();
     } else if (text_equal(arguments[0], "cat")) {
         if (count > 1) {
             command_cat(arguments[1]);
         } else {
             shell_write("usage: cat <path>\n");
+        }
+    } else if (text_equal(arguments[0], "touch")) {
+        if (count > 1) {
+            command_touch(arguments[1]);
+        } else {
+            shell_write("usage: touch <path>\n");
+        }
+    } else if (text_equal(arguments[0], "write")) {
+        if (count > 2) {
+            command_write(arguments[1], arguments, count);
+        } else {
+            shell_write("usage: write <path> <text>\n");
+        }
+    } else if (text_equal(arguments[0], "mkdir")) {
+        if (count > 1) {
+            command_mkdir(arguments[1]);
+        } else {
+            shell_write("usage: mkdir <path>\n");
+        }
+    } else if (text_equal(arguments[0], "rm")) {
+        if (count > 1) {
+            command_rm(arguments[1]);
+        } else {
+            shell_write("usage: rm <path>\n");
         }
     } else if (text_equal(arguments[0], "echo")) {
         command_echo(arguments, count);

@@ -212,3 +212,107 @@ int vfs_file_size(int fd, uint32_t* size) {
     *size = open_files[fd].node->size;
     return 0;
 }
+
+static vfs_node_t* resolve_parent(const char* path, char name[VFS_NAME_MAX]) {
+    const char* slash;
+    char parent_path[VFS_NAME_MAX];
+    size_t name_offset;
+    size_t parent_length;
+
+    if (path == NULL || path[0] == '\0') {
+        return NULL;
+    }
+
+    slash = path;
+    for (const char* cursor = path; *cursor != '\0'; cursor++) {
+        if (*cursor == '/') {
+            slash = cursor;
+        }
+    }
+
+    if (slash == path) {
+        parent_length = 1;
+        parent_path[0] = '/';
+        parent_path[1] = '\0';
+        name_offset = (*slash == '/') ? 1U : 0U;
+    } else {
+        parent_length = (size_t)(slash - path);
+        if (parent_length + 1U >= sizeof(parent_path)) {
+            return NULL;
+        }
+        for (size_t i = 0; i < parent_length; i++) {
+            parent_path[i] = path[i];
+        }
+        parent_path[parent_length] = '\0';
+        name_offset = parent_length + 1U;
+    }
+
+    slash = &path[name_offset];
+    if (*slash == '\0') {
+        return NULL;
+    }
+    {
+        size_t i = 0;
+        while (slash[i] != '\0' && i + 1U < VFS_NAME_MAX) {
+            name[i] = slash[i];
+            i++;
+        }
+        name[i] = '\0';
+    }
+    if (name[0] == '\0') {
+        return NULL;
+    }
+
+    return resolve_path(parent_path);
+}
+
+int vfs_create(const char* path) {
+    char name[VFS_NAME_MAX];
+    vfs_node_t* parent = resolve_parent(path, name);
+    int result;
+
+    if (parent == NULL || parent->create == NULL ||
+        (parent->flags & VFS_DIRECTORY) == 0) {
+        if (parent != NULL) {
+            release_node(parent);
+        }
+        return -1;
+    }
+    result = parent->create(parent, name);
+    release_node(parent);
+    return result;
+}
+
+int vfs_mkdir(const char* path) {
+    char name[VFS_NAME_MAX];
+    vfs_node_t* parent = resolve_parent(path, name);
+    int result;
+
+    if (parent == NULL || parent->mkdir == NULL ||
+        (parent->flags & VFS_DIRECTORY) == 0) {
+        if (parent != NULL) {
+            release_node(parent);
+        }
+        return -1;
+    }
+    result = parent->mkdir(parent, name);
+    release_node(parent);
+    return result;
+}
+
+int vfs_unlink(const char* path) {
+    char name[VFS_NAME_MAX];
+    vfs_node_t* parent = resolve_parent(path, name);
+    int result;
+
+    if (parent == NULL || parent->unlink == NULL ||
+        (parent->flags & VFS_DIRECTORY) == 0) {
+        if (parent != NULL) {
+            release_node(parent);
+        }
+        return -1;
+    }
+    result = parent->unlink(parent, name);
+    release_node(parent);
+    return result;
+}
