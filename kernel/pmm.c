@@ -1,0 +1,343 @@
+#include "pmm.h"
+
+#include "multiboot.h"
+#include "serial.h"
+#include "vga.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+#define FRAME_SIZE 4096U
+#define MAX_PHYS_ADDR 0x100000000ULL
+
+typedef void (*mmap_callback_t)(uint64_t start, uint64_t end, uint32_t type);
+
+static uint8_t* frame_bitmap;
+static uint32_t total_frames;
+static uint32_t used_frames;
+static uint32_t last_free_frame;
+static uint32_t bitmap_end;
+
+extern uint8_t _kernel_start[];
+extern uint8_t _kernel_end[];
+
+static void log_text(const char* text) {
+    serial_write(text);
+    vga_write(text, 0x0A);
+}
+
+static void log_hex32(uint32_t value) {
+    static const char digits[] = "0123456789ABCDEF";
+    char buffer[11] = "0x00000000";
+
+    for (size_t i = 0; i < 8; i++) {
+        unsigned int shift = (unsigned int)((7 - i) * 4);
+        buffer[i + 2] = digits[(value >> shift) & 0x0F];
+    }
+
+    serial_write(buffer);
+    vga_write(buffer, 0x0E);
+}
+
+static void log_hex64(uint64_t value) {
+    static const char digits[] = "0123456789ABCDEF";
+    char buffer[19] = "0x0000000000000000";
+
+    for (size_t i = 0; i < 16; i++) {
+        unsigned int shift = (unsigned int)((15 - i) * 4);
+        buffer[i + 2] = digits[(value >> shift) & 0x0F];
+    }
+
+    serial_write(buffer);
+    vga_write(buffer, 0x0E);
+}
+
+static void log_u32(uint32_t value) {
+    char buffer[10];
+    size_t length = 0;
+
+    if (value == 0) {
+        serial_write("0");
+        vga_write("0", 0x0E);
+        return;
+    }
+
+    while (value != 0) {
+        buffer[length++] = (char)('0' + (value % 10));
+        value /= 10;
+    }
+
+    while (length != 0) {
+        char digit[2] = {buffer[--length], '\0'};
+        serial_write(digit);
+        vga_write(digit, 0x0E);
+    }
+}
+
+static int mmap_walk(uint32_t mb_info_addr, mmap_callback_t callback) {
+    const multiboot_info_t* info =
+        (const multiboot_info_t*)(uintptr_t)mb_info_addr;
+    uint64_t cursor;
+    uint64_t map_end;
+
+    if ((info->flags & MULTIBOOT_INFO_MEM_MAP) == 0) {
+        return -1;
+    }
+
+    cursor = info->mmap_addr;
+    map_end = cursor + info->mmap_length;
+    if (map_end > MAX_PHYS_ADDR) {
+        map_end = MAX_PHYS_ADDR;
+    }
+
+    while (cursor + sizeof(uint32_t) <= map_end) {
+        const multiboot_mmap_entry_t* entry =
+            (const multiboot_mmap_entry_t*)(uintptr_t)(uint32_t)cursor;
+        uint64_t entry_size = (uint64_t)entry->size + sizeof(entry->size);
+        uint64_t region_end;
+        uint64_t region_start = entry->addr;
+
+        if (entry->size < sizeof(*entry) - sizeof(entry->size) ||
+            entry_size > map_end - cursor) {
+            return -1;
+        }
+
+        if (entry->len > UINT64_MAX - region_start) {
+            region_end = MAX_PHYS_ADDR;
+        } else {
+            region_end = region_start + entry->len;
+            if (region_end > MAX_PHYS_ADDR) {
+                region_end = MAX_PHYS_ADDR;
+            }
+        }
+
+        if (region_start < MAX_PHYS_ADDR && region_end > region_start) {
+            callback(region_start, region_end, entry->type);
+        }
+
+        cursor += entry_size;
+    }
+
+    return cursor == map_end ? 0 : -1;
+}
+
+static uint64_t highest_available_end;
+
+static void find_highest_available(uint64_t start, uint64_t end,
+                                   uint32_t type) {
+    (void)start;
+    if (type == MULTIBOOT_MEMORY_AVAILABLE && end > highest_available_end) {
+        highest_available_end = end;
+    }
+}
+
+static int bitmap_is_used(uint32_t frame) {
+    return (frame_bitmap[frame >> 3] & (uint8_t)(1U << (frame & 7U))) != 0;
+}
+
+static void set_frame_used(uint32_t frame) {
+    uint8_t mask = (uint8_t)(1U << (frame & 7U));
+    uint8_t* byte = &frame_bitmap[frame >> 3];
+
+    if ((*byte & mask) == 0) {
+        *byte |= mask;
+        used_frames++;
+    }
+}
+
+static void set_frame_free(uint32_t frame) {
+    uint8_t mask = (uint8_t)(1U << (frame & 7U));
+    uint8_t* byte = &frame_bitmap[frame >> 3];
+
+    if ((*byte & mask) != 0) {
+        *byte &= (uint8_t)~mask;
+        used_frames--;
+    }
+}
+
+static void mark_available_region(uint64_t start, uint64_t end,
+                                  uint32_t type) {
+    uint64_t first_frame;
+    uint64_t end_frame;
+
+    if (type != MULTIBOOT_MEMORY_AVAILABLE) {
+        return;
+    }
+
+    first_frame = (start + FRAME_SIZE - 1U) / FRAME_SIZE;
+    end_frame = end / FRAME_SIZE;
+    if (end_frame > total_frames) {
+        end_frame = total_frames;
+    }
+
+    for (uint32_t frame = (uint32_t)first_frame;
+         frame < (uint32_t)end_frame; frame++) {
+        set_frame_free(frame);
+    }
+}
+
+static void log_available_region(uint64_t start, uint64_t end,
+                                 uint32_t type) {
+    if (type != MULTIBOOT_MEMORY_AVAILABLE) {
+        return;
+    }
+
+    log_text("[PMM] available ");
+    log_hex64(start);
+    log_text("-");
+    log_hex64(end);
+    log_text("\n");
+}
+
+static void reserve_range(uint64_t start, uint64_t end) {
+    uint64_t first_frame;
+    uint64_t end_frame;
+
+    if (end > MAX_PHYS_ADDR) {
+        end = MAX_PHYS_ADDR;
+    }
+    if (start >= end) {
+        return;
+    }
+
+    first_frame = start / FRAME_SIZE;
+    end_frame = (end + FRAME_SIZE - 1U) / FRAME_SIZE;
+    if (end_frame > total_frames) {
+        end_frame = total_frames;
+    }
+
+    for (uint32_t frame = (uint32_t)first_frame;
+         frame < (uint32_t)end_frame; frame++) {
+        set_frame_used(frame);
+    }
+}
+
+int pmm_init(uint32_t magic, uint32_t mb_info_addr) {
+    const multiboot_info_t* info;
+    uint64_t bitmap_start;
+    uint64_t bitmap_bytes;
+    uint64_t kernel_start;
+    uint64_t kernel_end_addr;
+    uint32_t available_before_reserve;
+
+    if (magic != MULTIBOOT_BOOTLOADER_MAGIC || mb_info_addr == 0) {
+        return -1;
+    }
+
+    info = (const multiboot_info_t*)(uintptr_t)mb_info_addr;
+    if ((info->flags & MULTIBOOT_INFO_MEM_MAP) == 0) {
+        return -1;
+    }
+
+    highest_available_end = 0;
+    if (mmap_walk(mb_info_addr, find_highest_available) != 0 ||
+        highest_available_end == 0) {
+        return -1;
+    }
+
+    total_frames = (uint32_t)((highest_available_end + FRAME_SIZE - 1U) /
+                              FRAME_SIZE);
+    if (total_frames == 0) {
+        return -1;
+    }
+
+    bitmap_bytes = ((uint64_t)total_frames + 7U) / 8U;
+    bitmap_start = ((uint64_t)(uintptr_t)_kernel_end + FRAME_SIZE - 1U) &
+                   ~(uint64_t)(FRAME_SIZE - 1U);
+    bitmap_end = (uint32_t)((bitmap_start + bitmap_bytes + FRAME_SIZE - 1U) &
+                            ~(uint64_t)(FRAME_SIZE - 1U));
+    if ((uint64_t)bitmap_end > highest_available_end ||
+        bitmap_end < bitmap_start) {
+        return -1;
+    }
+
+    frame_bitmap = (uint8_t*)(uintptr_t)(uint32_t)bitmap_start;
+    for (uint64_t i = 0; i < bitmap_bytes; i++) {
+        frame_bitmap[i] = 0xFF;
+    }
+    used_frames = total_frames;
+    last_free_frame = 0;
+
+    if (mmap_walk(mb_info_addr, mark_available_region) != 0) {
+        return -1;
+    }
+
+    available_before_reserve = total_frames - used_frames;
+    kernel_start = (uintptr_t)_kernel_start;
+    kernel_end_addr = bitmap_end;
+    reserve_range(0, 0x00100000);
+    reserve_range(kernel_start, kernel_end_addr);
+    reserve_range(mb_info_addr, (uint64_t)mb_info_addr + sizeof(*info));
+    reserve_range(info->mmap_addr,
+                  (uint64_t)info->mmap_addr + info->mmap_length);
+
+    log_text("[PMM] map: ");
+    if (mmap_walk(mb_info_addr, log_available_region) != 0) {
+        return -1;
+    }
+    log_text("[PMM] frames total=");
+    log_u32(total_frames);
+    log_text(" free=");
+    log_u32(available_before_reserve);
+    log_text(" MiB-addressable=");
+    log_u32(total_frames / 256U);
+    log_text("\n[PMM] frames free after reservations=");
+    log_u32(pmm_get_free_frames());
+    log_text("\n[PMM] bitmap ");
+    log_hex32((uint32_t)bitmap_start);
+    log_text("-");
+    log_hex32(bitmap_end);
+    log_text("\n");
+
+    return 0;
+}
+
+uint32_t pmm_alloc_frame(void) {
+    if (frame_bitmap == NULL) {
+        return 0;
+    }
+
+    for (uint32_t offset = 0; offset < total_frames; offset++) {
+        uint32_t frame = last_free_frame + offset;
+        if (frame >= total_frames) {
+            frame -= total_frames;
+        }
+        if (!bitmap_is_used(frame)) {
+            set_frame_used(frame);
+            last_free_frame = frame + 1U;
+            if (last_free_frame >= total_frames) {
+                last_free_frame = 0;
+            }
+            return frame * FRAME_SIZE;
+        }
+    }
+
+    return 0;
+}
+
+void pmm_free_frame(uint32_t phys_addr) {
+    uint32_t frame = phys_addr / FRAME_SIZE;
+
+    if (frame == 0 || frame >= total_frames || frame_bitmap == NULL) {
+        return;
+    }
+
+    if (bitmap_is_used(frame)) {
+        set_frame_free(frame);
+        if (frame < last_free_frame) {
+            last_free_frame = frame;
+        }
+    }
+}
+
+uint32_t pmm_get_total_frames(void) {
+    return total_frames;
+}
+
+uint32_t pmm_get_free_frames(void) {
+    return total_frames - used_frames;
+}
+
+uint32_t pmm_get_bitmap_end(void) {
+    return bitmap_end;
+}
