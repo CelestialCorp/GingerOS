@@ -1,0 +1,78 @@
+c[?7l[2J[0mSeaBIOS (version 1.16.3-debian-1.16.3-2)
+
+
+iPXE (https://ipxe.org) 00:03.0 CA00 PCI2.10 PnP PMM+06FCAE00+06F0AE00 CA00
+Press Ctrl-B to configure iPXE (PCI 00:03.0)...                                                                               
+
+
+Booting from ROM..[FASE 6] Kernel avviato
+[SERIAL] COM1 inizializzata a 115200 8N1
+[GDT] Tabella caricata
+[IDT] Eccezioni, IRQ e syscall 0x80 caricati
+[SYSCALL] int 0x80 pronto
+[PMM] map: [PMM] available 0x0000000000000000-0x000000000009FC00
+[PMM] available 0x0000000000100000-0x0000000007FE0000
+[PMM] frames total=32736 free=32639 MiB-addressable=127
+[PMM] frames free after reservations=32458
+[PMM] bitmap 0x00115000-0x00116000
+[PMM] Test alloc/free OK
+[PAGING] Identity map attiva; CR0.PG=1
+[HEAP] kmalloc/kzalloc/kfree test OK
+[ATA] Primary master ready; boot signature 0xAA55
+[FAT16] Root filesystem mounted
+[PIC] Remap 0x20/0x28; tutti gli IRQ mascherati
+[PIT] 100 Hz, IRQ0 smascherato
+[KEYBOARD] IRQ1 smascherato
+[TASK] idle, test worker e shell creati
+[PIC] IRQ0/IRQ1 attivi; IRQ2-15 mascherati
+[READY] Abilitazione interrupt hardware
+[TASK A] preemption test start
+[TASK A] preemption test resumed
+[TASK B] preemption test start
+[SYSCALL] WRITE/GET_TICKS/YIELD OK
+
+myos shell ready; type help
+myos> [TASK A] preemption test start
+[TASK A] preemption test resumed
+[SYSCALL] result validation failed
+[TASK A] preemption test start
+[TASK B] preemption test resumed
+[TASK A] preemption test resumed
+[TASK B] preemption test start
+[TASK B] preemption test resumed
+[TASK A] preemption test start
+[TASK A] preemption test resumed
+[TASK B] preemption test start
+[TASK B] preemption test resumed
+[TASK B] preemption test start
+[TASK B] preemption test resumed
+[PIT] 100 ticks
+[PIT] 100 ticks
+[PIT] 100 ticks
+[PIT] 100 ticks
+[PIT] 100 ticks
+[PIT] 100 ticks
+[PIT] 100 ticks
+[PIT] 100 ticks
+[PIT] 100 ticks
+[PIT] 100 ticks
+[PIT] 100 ticks
+[PIT] 100 ticks
+[PIT] 100 ticks
+[PIT] 100 ticks
+[PIT] 100 ticks
+[PIT] 100 ticks
+[PIT] 100 ticks
+[PIT] 100 ticks
+[PIT] 100 ticks
+[PIT] 100 ticks
+[PIT] 100 ticks
+[PIT] 100 ticks
+[PIT] 100 ticks
+[PIT] 100 ticks
+[PIT] 100 ticks
+[PIT] 100 ticks
+[PIT] 100 ticks
+[PIT] 100 ticks
+[PIT] 100 ticks
+qemu-system-i386: terminating on signal 15 from pid 62465 (timeout)

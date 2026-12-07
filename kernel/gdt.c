@@ -18,7 +18,7 @@ struct gdt_pointer {
 
 extern void gdt_flush(uint32_t gdt_pointer);
 
-static struct gdt_entry gdt[3];
+static struct gdt_entry gdt[5];
 static struct gdt_pointer gdt_ptr;
 
 static void gdt_set_entry(unsigned int index, uint32_t base, uint32_t limit,
@@ -36,9 +36,11 @@ void gdt_init(void) {
     gdt_ptr.limit = (uint16_t)(sizeof(gdt) - 1);
     gdt_ptr.base = (uint32_t)(uintptr_t)&gdt;
 
-    gdt_set_entry(0, 0, 0, 0, 0);
-    gdt_set_entry(1, 0, 0xFFFFFFFF, 0x9A, 0xCF);
-    gdt_set_entry(2, 0, 0xFFFFFFFF, 0x92, 0xCF);
+    gdt_set_entry(0, 0, 0, 0, 0);                     /* Null descriptor */
+    gdt_set_entry(1, 0, 0xFFFFFFFF, 0x9A, 0xCF);      /* Kernel code (ring 0) */
+    gdt_set_entry(2, 0, 0xFFFFFFFF, 0x92, 0xCF);      /* Kernel data (ring 0) */
+    gdt_set_entry(3, 0, 0xFFFFFFFF, 0xFA, 0xCF);      /* User code (ring 3) */
+    gdt_set_entry(4, 0, 0xFFFFFFFF, 0xF2, 0xCF);      /* User data (ring 3) */
 
     gdt_flush((uint32_t)(uintptr_t)&gdt_ptr);
 }

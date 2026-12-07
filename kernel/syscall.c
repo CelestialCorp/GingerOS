@@ -11,6 +11,15 @@
 
 #define SYS_WRITE_MAX_LENGTH 256U
 
+/* Error codes compatible with POSIX errno values */
+#define EPERM   1
+#define EFAULT  14
+#define EINVAL  22
+
+/* Highest valid user-space virtual address.
+   Addresses at or above this belong to the kernel and must be rejected. */
+#define USER_ADDRESS_LIMIT 0xC0000000U
+
 static int syscall_ready;
 
 int syscall_init(void) {
@@ -18,15 +27,36 @@ int syscall_init(void) {
     return 0;
 }
 
+static int syscall_is_user_address(uint32_t address) {
+    return address < USER_ADDRESS_LIMIT;
+}
+
 static int syscall_buffer_is_mapped(uint32_t address, uint32_t length) {
     uint64_t end = (uint64_t)address + length;
     uint64_t page;
 
-    if (address == 0 || length == 0 || length > SYS_WRITE_MAX_LENGTH ||
-        end > 0x100000000ULL) {
+    /* Reject null pointers and zero-length buffers */
+    if (address == 0 || length == 0) {
         return 0;
     }
 
+    /* Reject buffers exceeding the maximum allowed size */
+    if (length > SYS_WRITE_MAX_LENGTH) {
+        return 0;
+    }
+
+    /* Reject buffers that wrap around the 32-bit address space */
+    if (end > 0x100000000ULL) {
+        return 0;
+    }
+
+    /* Reject any buffer that extends into kernel space */
+    if (!syscall_is_user_address(address) ||
+        !syscall_is_user_address((uint32_t)(end - 1ULL))) {
+        return 0;
+    }
+
+    /* Verify every page in the range is present in the page tables */
     page = (uint64_t)address & ~(uint64_t)(PAGE_SIZE - 1U);
     while (page < end) {
         if (!paging_is_mapped((uint32_t)page)) {
@@ -42,7 +72,7 @@ static int32_t syscall_write_buffer(uint32_t address, uint32_t length) {
     const char* text = (const char*)(uintptr_t)address;
 
     if (!syscall_buffer_is_mapped(address, length)) {
-        return -1;
+        return -(int32_t)EFAULT;
     }
 
     for (uint32_t i = 0; i < length; i++) {
@@ -58,7 +88,7 @@ void syscall_handler(registers_t* regs) {
     int32_t result;
 
     if (!syscall_ready) {
-        regs->eax = (uint32_t)-1;
+        regs->eax = (uint32_t)-(int32_t)EPERM;
         return;
     }
 
@@ -75,8 +105,10 @@ void syscall_handler(registers_t* regs) {
         break;
     case SYS_EXIT:
         task_exit();
+        /* task_exit() is noreturn, but keep the compiler happy */
+        __builtin_unreachable();
     default:
-        result = -1;
+        result = -(int32_t)EINVAL;
         break;
     }
 

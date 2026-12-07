@@ -23,16 +23,20 @@ typedef struct task {
     uint32_t page_directory;
     const char* name;
     void (*entry)(void);
+    int user_mode;
 } task_t;
 
 int task_init(void);
 uint32_t task_create(void (*entry)(void), size_t stack_size,
                      const char* name);
+uint32_t task_create_user(void (*entry)(void), size_t stack_size,
+                          const char* name);
 size_t task_snapshot(task_t* tasks_out, size_t capacity);
 uint32_t task_current_id(void);
 void task_yield(void);
 void task_timer_tick(void);
 void task_exit(void) __attribute__((noreturn));
 void task_start_current(void);
+int task_is_user_mode(void);
 
 #endif

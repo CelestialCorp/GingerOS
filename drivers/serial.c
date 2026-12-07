@@ -64,3 +64,14 @@ void serial_write(const char* str) {
     }
     irq_restore(flags);
 }
+
+void serial_write_hex(uint32_t value) {
+    static const char digits[] = "0123456789ABCDEF";
+    char buffer[11] = "0x00000000";
+
+    for (int i = 7; i >= 0; i--) {
+        buffer[8 - i] = digits[(value >> (i * 4)) & 0xF];
+    }
+    buffer[10] = '\0';
+    serial_write(buffer);
+}

@@ -5,6 +5,7 @@ global context_switch
 global task_trampoline
 extern task_start_current
 extern task_exit
+extern task_trampoline_dispatch
 
 context_switch:
     mov eax, [esp + 4]
@@ -26,8 +27,9 @@ context_switch:
     ret
 
 task_trampoline:
-    call task_start_current
-    call task_exit
+    ; Check if current task is user mode; if so, enter via iret
+    call task_trampoline_dispatch
+    jmp .halt
 .halt:
     cli
     hlt

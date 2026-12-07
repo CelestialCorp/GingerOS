@@ -1,5 +1,6 @@
 #include "task.h"
 
+#include "gdt.h"
 #include "heap.h"
 #include "paging.h"
 
@@ -132,6 +133,7 @@ int task_init(void) {
     tasks[0].esp = esp;
     tasks[0].page_directory = paging_get_directory();
     tasks[0].name = "kernel_main";
+    tasks[0].user_mode = 0;
     current_task = &tasks[0];
     next_task_id = 1;
     need_resched = 0;
@@ -199,6 +201,86 @@ uint32_t task_create(void (*entry)(void), size_t stack_size,
     task->page_directory = current_task->page_directory;
     task->name = name;
     task->entry = entry;
+    task->user_mode = 0;
+    created_id = task->id;
+
+    irq_restore(flags);
+    return created_id;
+}
+
+uint32_t task_create_user(void (*entry)(void), size_t stack_size,
+                          const char* name) {
+    uint32_t flags;
+    uint32_t created_id;
+    task_t* task = NULL;
+    uint32_t* stack;
+    uintptr_t stack_top;
+    uint32_t* initial_esp;
+    uint32_t user_stack_top;
+
+    if (!scheduler_initialized || entry == NULL ||
+        stack_size < DEFAULT_TASK_STACK_SIZE) {
+        return 0;
+    }
+
+    flags = irq_save_disable();
+    for (size_t i = 1; i < MAX_TASKS; i++) {
+        if (tasks[i].state == TASK_UNUSED) {
+            task = &tasks[i];
+            break;
+        }
+    }
+
+    if (task == NULL) {
+        irq_restore(flags);
+        return 0;
+    }
+
+    /* Allocate two stacks: one for kernel mode (used during syscall/interrupt)
+       and one for user mode */
+    stack = kmalloc(stack_size);
+    if (stack == NULL) {
+        irq_restore(flags);
+        return 0;
+    }
+
+    /* User-mode stack (separate from kernel stack) */
+    {
+        uint32_t* user_stack = kmalloc(stack_size);
+        if (user_stack == NULL) {
+            kfree(stack);
+            irq_restore(flags);
+            return 0;
+        }
+        user_stack_top = ((uintptr_t)user_stack + stack_size) & ~(uintptr_t)0x0F;
+    }
+
+    /* Kernel stack setup: top has iret frame for entering user mode */
+    stack_top = ((uintptr_t)stack + stack_size) & ~(uintptr_t)0x0F;
+    initial_esp = (uint32_t*)stack_top;
+
+    /* iret frame: SS, ESP, EFLAGS, CS, EIP (pushed in reverse order for iret) */
+    *--initial_esp = (uint32_t)SEG_USER_CODE;      /* CS */
+    *--initial_esp = (uint32_t)(uintptr_t)entry;   /* EIP */
+    *--initial_esp = 0x202;                        /* EFLAGS (IF=1) */
+    *--initial_esp = user_stack_top;               /* ESP (user stack) */
+    *--initial_esp = (uint32_t)SEG_USER_DATA;      /* SS */
+
+    /* Return address for context_switch's ret -> task_trampoline */
+    *--initial_esp = (uint32_t)(uintptr_t)task_trampoline;
+
+    task->id = next_task_id++;
+    if (next_task_id == 0) {
+        next_task_id = 1;
+    }
+    task->state = TASK_READY;
+    task->esp = (uint32_t)(uintptr_t)initial_esp;
+    task->stack_base = stack;
+    task->stack_size = stack_size;
+    task->page_directory = current_task->page_directory;
+    task->name = name;
+    task->entry = entry;
+    task->user_mode = 1;
     created_id = task->id;
 
     irq_restore(flags);
@@ -263,4 +345,23 @@ void task_start_current(void) {
     if (task != NULL && task->entry != NULL) {
         task->entry();
     }
+}
+
+void task_trampoline_dispatch(void) {
+    if (current_task != NULL && current_task->user_mode) {
+        /* ESP already points to the iret frame (EIP, CS, EFLAGS, ESP, SS)
+           set up by task_create_user. Enter user mode via iret. */
+        __asm__ volatile (
+            "iret"
+            :
+            :
+            : "memory"
+        );
+    } else {
+        task_start_current();
+    }
+}
+
+int task_is_user_mode(void) {
+    return current_task != NULL && current_task->user_mode;
 }

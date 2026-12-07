@@ -27,7 +27,7 @@ OBJS      := $(BUILD_DIR)/boot.o $(BUILD_DIR)/gdt_asm.o \
              $(BUILD_DIR)/vfs.o $(BUILD_DIR)/fat.o \
              $(BUILD_DIR)/shell.o
 
-.PHONY: all run run-iso debug clean image bios-iso
+.PHONY: all run run-iso debug clean image bios-iso test test-qemu
 
 all: $(TARGET)
 
@@ -130,6 +130,26 @@ run-iso: $(ISO_IMAGE) $(DISK_IMAGE)
 debug: $(TARGET)
 	$(QEMU) -kernel $(TARGET) -s -S &
 	gdb -ex "target remote localhost:1234" -ex "symbol-file $(TARGET)"
+
+TEST_SCRIPT := tools/run-tests.sh
+TEST_LOG := $(BUILD_DIR)/test-results.log
+
+test: $(TARGET) $(DISK_IMAGE) $(TEST_SCRIPT)
+	@echo "=== Avvio suite test automatici su QEMU ==="
+	@rm -f $(TEST_LOG)
+	@timeout 30 $(QEMU) -m 128M -kernel $(TARGET) \
+		-drive file=$(DISK_IMAGE),format=raw,if=ide,index=0,media=disk \
+		-nographic < $(TEST_SCRIPT) > $(TEST_LOG) 2>&1 || true
+	@echo "=== Risultati test ==="
+	@cat $(TEST_LOG)
+	@if grep -q "\[SYSCALL\] WRITE/GET_TICKS/YIELD OK" $(TEST_LOG) && grep -q "myos shell ready" $(TEST_LOG); then \
+		echo ">>> TUTTI I TEST SUPERATI"; \
+	else \
+		echo ">>> ALCUNI TEST FALLITI - vedere $(TEST_LOG)"; \
+		exit 1; \
+	fi
+
+test-qemu: test
 
 clean:
 	rm -rf $(BUILD_DIR)
