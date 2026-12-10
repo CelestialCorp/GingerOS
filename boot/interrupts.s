@@ -78,6 +78,7 @@ IRQ 15
 extern isr_handler
 extern irq_handler
 extern syscall_handler
+extern task_schedule_from_interrupt
 
 isr_common:
     pusha
@@ -147,6 +148,9 @@ irq_common:
     sub esp, 12
     push ebp
     call irq_handler
+    mov esp, ebp
+    and esp, 0xFFFFFFF0
+    call task_schedule_from_interrupt
     mov esp, ebp
 
     pop eax

@@ -31,7 +31,8 @@ static int syscall_is_user_address(uint32_t address) {
     return address < USER_ADDRESS_LIMIT;
 }
 
-static int syscall_buffer_is_mapped(uint32_t address, uint32_t length) {
+static int syscall_buffer_is_mapped(uint32_t address, uint32_t length,
+                                    int user_mode) {
     uint64_t end = (uint64_t)address + length;
     uint64_t page;
 
@@ -50,16 +51,18 @@ static int syscall_buffer_is_mapped(uint32_t address, uint32_t length) {
         return 0;
     }
 
-    /* Reject any buffer that extends into kernel space */
-    if (!syscall_is_user_address(address) ||
-        !syscall_is_user_address((uint32_t)(end - 1ULL))) {
+    if (user_mode &&
+        (!syscall_is_user_address(address) ||
+         !syscall_is_user_address((uint32_t)(end - 1ULL)))) {
         return 0;
     }
 
-    /* Verify every page is present and accessible to user mode. */
     page = (uint64_t)address & ~(uint64_t)(PAGE_SIZE - 1U);
     while (page < end) {
-        if (!paging_is_user_mapped((uint32_t)page)) {
+        int mapped = user_mode
+                         ? paging_is_user_mapped((uint32_t)page)
+                         : paging_is_mapped((uint32_t)page);
+        if (!mapped) {
             return 0;
         }
         page += PAGE_SIZE;
@@ -68,10 +71,11 @@ static int syscall_buffer_is_mapped(uint32_t address, uint32_t length) {
     return 1;
 }
 
-static int32_t syscall_write_buffer(uint32_t address, uint32_t length) {
+static int32_t syscall_write_buffer(uint32_t address, uint32_t length,
+                                    int user_mode) {
     const char* text = (const char*)(uintptr_t)address;
 
-    if (!syscall_buffer_is_mapped(address, length)) {
+    if (!syscall_buffer_is_mapped(address, length, user_mode)) {
         return -(int32_t)EFAULT;
     }
 
@@ -94,7 +98,8 @@ void syscall_handler(registers_t* regs) {
 
     switch (regs->eax) {
     case SYS_WRITE:
-        result = syscall_write_buffer(regs->ebx, regs->ecx);
+        result = syscall_write_buffer(regs->ebx, regs->ecx,
+                                      (regs->cs & 3U) == 3U);
         break;
     case SYS_YIELD:
         task_yield();

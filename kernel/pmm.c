@@ -315,6 +315,39 @@ uint32_t pmm_alloc_frame(void) {
     return 0;
 }
 
+uint32_t pmm_alloc_frame_below(uint32_t max_addr) {
+    uint32_t frame_limit = max_addr / FRAME_SIZE;
+    uint32_t start;
+
+    if (frame_bitmap == NULL) {
+        return 0;
+    }
+    if (frame_limit > total_frames) {
+        frame_limit = total_frames;
+    }
+    if (frame_limit == 0) {
+        return 0;
+    }
+
+    start = last_free_frame < frame_limit ? last_free_frame : 0;
+    for (uint32_t offset = 0; offset < frame_limit; offset++) {
+        uint32_t frame = start + offset;
+        if (frame >= frame_limit) {
+            frame -= frame_limit;
+        }
+        if (!bitmap_is_used(frame)) {
+            set_frame_used(frame);
+            last_free_frame = frame + 1U;
+            if (last_free_frame >= total_frames) {
+                last_free_frame = 0;
+            }
+            return frame * FRAME_SIZE;
+        }
+    }
+
+    return 0;
+}
+
 void pmm_free_frame(uint32_t phys_addr) {
     uint32_t frame = phys_addr / FRAME_SIZE;
 

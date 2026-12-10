@@ -21,6 +21,7 @@ OBJS      := $(BUILD_DIR)/boot.o $(BUILD_DIR)/gdt_asm.o \
              $(BUILD_DIR)/paging.o $(BUILD_DIR)/paging_asm.o \
              $(BUILD_DIR)/heap.o $(BUILD_DIR)/task.o \
              $(BUILD_DIR)/syscall.o $(BUILD_DIR)/switch.o \
+             $(BUILD_DIR)/user_test.o \
              $(BUILD_DIR)/pit.o \
              $(BUILD_DIR)/keyboard.o $(BUILD_DIR)/serial.o \
              $(BUILD_DIR)/vga.o $(BUILD_DIR)/ata.o \
@@ -60,6 +61,9 @@ $(BUILD_DIR)/paging_asm.o: kernel/paging.s | $(BUILD_DIR)
 	$(AS) $(ASFLAGS) $< -o $@
 
 $(BUILD_DIR)/switch.o: kernel/switch.s | $(BUILD_DIR)
+	$(AS) $(ASFLAGS) $< -o $@
+
+$(BUILD_DIR)/user_test.o: kernel/user_test.s | $(BUILD_DIR)
 	$(AS) $(ASFLAGS) $< -o $@
 
 $(BUILD_DIR)/kernel.o: kernel/kernel.c | $(BUILD_DIR)
@@ -135,19 +139,7 @@ TEST_SCRIPT := tools/run-tests.sh
 TEST_LOG := $(BUILD_DIR)/test-results.log
 
 test: $(TARGET) $(DISK_IMAGE) $(TEST_SCRIPT)
-	@echo "=== Avvio suite test automatici su QEMU ==="
-	@rm -f $(TEST_LOG)
-	@timeout 30 $(QEMU) -m 128M -kernel $(TARGET) \
-		-drive file=$(DISK_IMAGE),format=raw,if=ide,index=0,media=disk \
-		-nographic < $(TEST_SCRIPT) > $(TEST_LOG) 2>&1 || true
-	@echo "=== Risultati test ==="
-	@cat $(TEST_LOG)
-	@if grep -q "\[SYSCALL\] WRITE/GET_TICKS/YIELD OK" $(TEST_LOG) && grep -q "myos shell ready" $(TEST_LOG); then \
-		echo ">>> TUTTI I TEST SUPERATI"; \
-	else \
-		echo ">>> ALCUNI TEST FALLITI - vedere $(TEST_LOG)"; \
-		exit 1; \
-	fi
+	@$(SHELL) $(TEST_SCRIPT) $(QEMU) $(TARGET) $(DISK_IMAGE) $(TEST_LOG)
 
 test-qemu: test
 

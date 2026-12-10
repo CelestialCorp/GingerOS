@@ -3,16 +3,24 @@
 #include "gdt.h"
 #include "heap.h"
 #include "paging.h"
+#include "pmm.h"
+#include "serial.h"
 
 #include <stdint.h>
 
 #define DEFAULT_TASK_STACK_SIZE 4096U
+#define MAX_USER_STACK_SIZE (MAX_USER_PAGES * PAGE_SIZE)
 
 static task_t tasks[MAX_TASKS];
 static task_t* current_task;
 static uint32_t next_task_id = 1;
 static volatile uint32_t need_resched;
 static int scheduler_initialized;
+static volatile uint32_t user_reaped_count;
+static volatile uint32_t user_exception_counts[32];
+static volatile uint32_t user_kernel_fault_count;
+static volatile uint32_t user_code_write_fault_count;
+static volatile uint32_t user_io_fault_count;
 
 extern void context_switch(uint32_t* old_esp, uint32_t new_esp);
 extern void task_trampoline(void);
@@ -53,12 +61,22 @@ static void reap_terminated(void) {
         task_t* task = &tasks[i];
 
         if (task != current_task && task->state == TASK_TERMINATED) {
+            if (task->user_mode &&
+                task->page_directory == paging_get_directory()) {
+                continue;
+            }
             if (task->page_directory != 0 &&
                 task->page_directory != paging_get_directory()) {
                 paging_free_user_directory(task->page_directory);
             }
+            for (size_t frame = 0; frame < task->user_frame_count; frame++) {
+                pmm_free_frame(task->user_frames[frame]);
+            }
+            kfree(task->user_frames);
             kfree(task->kernel_stack_base);
-            kfree(task->user_stack_base);
+            if (task->user_mode) {
+                user_reaped_count++;
+            }
             task->id = 0;
             task->state = TASK_UNUSED;
             task->esp = 0;
@@ -70,8 +88,11 @@ static void reap_terminated(void) {
             task->kernel_stack_top = 0;
             task->user_stack_base = NULL;
             task->user_stack_size = 0;
+            task->user_frames = NULL;
+            task->user_frame_count = 0;
             task->name = NULL;
             task->entry = NULL;
+            task->user_mode = 0;
         }
     }
 
@@ -142,10 +163,17 @@ int task_init(void) {
         tasks[i].kernel_stack_top = 0;
         tasks[i].user_stack_base = NULL;
         tasks[i].user_stack_size = 0;
+        tasks[i].user_frames = NULL;
+        tasks[i].user_frame_count = 0;
         tasks[i].name = NULL;
         tasks[i].entry = NULL;
         tasks[i].user_mode = 0;
+        user_exception_counts[i] = 0;
     }
+    user_reaped_count = 0;
+    user_kernel_fault_count = 0;
+    user_code_write_fault_count = 0;
+    user_io_fault_count = 0;
 
     __asm__ volatile ("mov %%esp, %0" : "=r"(esp));
     tasks[0].id = 0;
@@ -230,6 +258,8 @@ uint32_t task_create(void (*entry)(void), size_t stack_size,
     task->kernel_stack_top = (uint32_t)stack_top;
     task->user_stack_base = NULL;
     task->user_stack_size = 0;
+    task->user_frames = NULL;
+    task->user_frame_count = 0;
     task->name = name;
     task->entry = entry;
     task->user_mode = 0;
@@ -239,21 +269,52 @@ uint32_t task_create(void (*entry)(void), size_t stack_size,
     return created_id;
 }
 
-uint32_t task_create_user(void (*entry)(void), size_t stack_size,
-                          const char* name) {
+uint32_t task_create_user(const uint8_t* code, size_t code_size,
+                          size_t stack_size, const char* name) {
     uint32_t flags;
     uint32_t created_id;
     task_t* task = NULL;
-    uint32_t* stack;
-    uint32_t* user_stack;
-    uintptr_t stack_top;
+    uint32_t* kernel_stack = NULL;
+    uint32_t* user_frames = NULL;
+    size_t user_frame_count = 0;
+    size_t code_pages;
+    size_t stack_pages;
+    size_t total_pages;
+    uintptr_t source;
+    uint64_t source_end;
+    uint32_t user_directory = 0;
+    uintptr_t kernel_stack_top;
     uint32_t* initial_esp;
-    uint32_t user_stack_top;
-    uint32_t user_directory;
 
-    if (!scheduler_initialized || entry == NULL ||
-        stack_size < DEFAULT_TASK_STACK_SIZE) {
+    if (!scheduler_initialized || code == NULL || code_size == 0 ||
+        stack_size == 0 || code_size > MAX_USER_PAGES * PAGE_SIZE ||
+        stack_size > MAX_USER_STACK_SIZE ||
+        code_size > (size_t)-1 - (PAGE_SIZE - 1U) ||
+        stack_size > (size_t)-1 - (PAGE_SIZE - 1U)) {
         return 0;
+    }
+
+    code_pages = (code_size + PAGE_SIZE - 1U) / PAGE_SIZE;
+    stack_pages = (stack_size + PAGE_SIZE - 1U) / PAGE_SIZE;
+    if (code_pages + stack_pages > MAX_USER_PAGES) {
+        return 0;
+    }
+    total_pages = code_pages + stack_pages;
+    if ((uint64_t)USER_CODE_BASE + code_pages * PAGE_SIZE >=
+        (uint64_t)USER_STACK_TOP - stack_pages * PAGE_SIZE) {
+        return 0;
+    }
+
+    source = (uintptr_t)code;
+    source_end = (uint64_t)source + code_size;
+    if (source > UINT32_MAX || source_end > USER_STACK_TOP) {
+        return 0;
+    }
+    for (uintptr_t page = source & ~(uintptr_t)(PAGE_SIZE - 1U);
+         page < source_end; page += PAGE_SIZE) {
+        if (!paging_is_mapped((uint32_t)page)) {
+            return 0;
+        }
     }
 
     flags = irq_save_disable();
@@ -263,47 +324,90 @@ uint32_t task_create_user(void (*entry)(void), size_t stack_size,
             break;
         }
     }
-
     if (task == NULL) {
         irq_restore(flags);
         return 0;
     }
 
-    /* Allocate separate kernel and user stacks. */
-    stack = kmalloc(stack_size);
-    if (stack == NULL) {
-        irq_restore(flags);
-        return 0;
+    kernel_stack = kmalloc(DEFAULT_TASK_STACK_SIZE);
+    if (kernel_stack == NULL) {
+        goto fail;
     }
-
-    user_stack = kmalloc(stack_size);
-    if (user_stack == NULL) {
-        kfree(stack);
-        irq_restore(flags);
-        return 0;
+    user_frames = kmalloc(total_pages * sizeof(*user_frames));
+    if (user_frames == NULL) {
+        goto fail;
     }
-    user_stack_top =
-        ((uintptr_t)user_stack + stack_size) & ~(uintptr_t)0x0F;
-
-    user_directory = paging_create_user_directory(
-        (uint32_t)(uintptr_t)entry,
-        (uint32_t)(uintptr_t)user_stack,
-        stack_size);
+    user_directory = paging_create_user_directory();
     if (user_directory == 0) {
-        kfree(user_stack);
-        kfree(stack);
-        irq_restore(flags);
-        return 0;
+        goto fail;
     }
 
-    /* Build context-switch and iret frames on the separate kernel stack. */
-    stack_top = ((uintptr_t)stack + stack_size) & ~(uintptr_t)0x0F;
-    initial_esp = (uint32_t*)stack_top;
-    *--initial_esp = (uint32_t)SEG_USER_DATA;
-    *--initial_esp = user_stack_top;
+    for (size_t page = 0; page < code_pages; page++) {
+        uint32_t frame =
+            pmm_alloc_frame_below(KERNEL_DIRECT_MAP_PHYS_LIMIT);
+        uint8_t* destination;
+        size_t source_offset = page * PAGE_SIZE;
+        size_t remaining = code_size - source_offset;
+        size_t copy_size = remaining < PAGE_SIZE ? remaining : PAGE_SIZE;
+
+        if (frame == 0) {
+            goto fail;
+        }
+        user_frames[user_frame_count++] = frame;
+        destination = (uint8_t*)(uintptr_t)(KERNEL_DIRECT_MAP_BASE + frame);
+        for (size_t byte = 0; byte < PAGE_SIZE; byte++) {
+            destination[byte] = 0;
+        }
+        for (size_t byte = 0; byte < copy_size; byte++) {
+            destination[byte] = code[source_offset + byte];
+        }
+        if (paging_map_user_page(
+                user_directory,
+                USER_CODE_BASE + (uint32_t)(page * PAGE_SIZE),
+                frame, PAGE_USER) != 0) {
+            goto fail;
+        }
+    }
+
+    for (size_t page = 0; page < stack_pages; page++) {
+        uint32_t frame =
+            pmm_alloc_frame_below(KERNEL_DIRECT_MAP_PHYS_LIMIT);
+        uint32_t stack_page =
+            USER_STACK_TOP - (uint32_t)((page + 1U) * PAGE_SIZE);
+        uint8_t* destination;
+
+        if (frame == 0) {
+            goto fail;
+        }
+        user_frames[user_frame_count++] = frame;
+        destination = (uint8_t*)(uintptr_t)(KERNEL_DIRECT_MAP_BASE + frame);
+        for (size_t byte = 0; byte < PAGE_SIZE; byte++) {
+            destination[byte] = 0;
+        }
+        if (paging_map_user_page(user_directory, stack_page, frame,
+                                 PAGE_USER | PAGE_RW) != 0) {
+            goto fail;
+        }
+    }
+
+    if (!paging_directory_user_access(user_directory, USER_CODE_BASE, 0) ||
+        paging_directory_user_access(user_directory, USER_CODE_BASE, 1) ||
+        !paging_directory_user_access(user_directory,
+                                      USER_STACK_TOP - PAGE_SIZE, 1) ||
+        paging_directory_user_access(
+            user_directory, (uint32_t)(uintptr_t)code, 0) ||
+        paging_directory_user_access(user_directory, 0x01000000U, 0)) {
+        goto fail;
+    }
+
+    kernel_stack_top = ((uintptr_t)kernel_stack +
+                        DEFAULT_TASK_STACK_SIZE) & ~(uintptr_t)0x0F;
+    initial_esp = (uint32_t*)kernel_stack_top;
+    *--initial_esp = SEG_USER_DATA;
+    *--initial_esp = USER_STACK_TOP;
     *--initial_esp = 0x202;
-    *--initial_esp = (uint32_t)SEG_USER_CODE;
-    *--initial_esp = (uint32_t)(uintptr_t)entry;
+    *--initial_esp = SEG_USER_CODE;
+    *--initial_esp = USER_CODE_BASE;
     *--initial_esp = (uint32_t)(uintptr_t)task_trampoline;
     *--initial_esp = 0x202;
     *--initial_esp = 0;
@@ -317,21 +421,36 @@ uint32_t task_create_user(void (*entry)(void), size_t stack_size,
     }
     task->state = TASK_READY;
     task->esp = (uint32_t)(uintptr_t)initial_esp;
-    task->stack_base = stack;
-    task->stack_size = stack_size;
+    task->stack_base = kernel_stack;
+    task->stack_size = DEFAULT_TASK_STACK_SIZE;
     task->page_directory = user_directory;
-    task->kernel_stack_base = stack;
-    task->kernel_stack_size = stack_size;
-    task->kernel_stack_top = (uint32_t)stack_top;
-    task->user_stack_base = user_stack;
-    task->user_stack_size = stack_size;
+    task->kernel_stack_base = kernel_stack;
+    task->kernel_stack_size = DEFAULT_TASK_STACK_SIZE;
+    task->kernel_stack_top = (uint32_t)kernel_stack_top;
+    task->user_stack_base = (uint32_t*)(uintptr_t)(
+        USER_STACK_TOP - stack_pages * PAGE_SIZE);
+    task->user_stack_size = stack_pages * PAGE_SIZE;
+    task->user_frames = user_frames;
+    task->user_frame_count = user_frame_count;
     task->name = name;
-    task->entry = entry;
+    task->entry = (void (*)(void))(uintptr_t)USER_CODE_BASE;
     task->user_mode = 1;
     created_id = task->id;
 
     irq_restore(flags);
     return created_id;
+
+fail:
+    if (user_directory != 0) {
+        paging_free_user_directory(user_directory);
+    }
+    for (size_t i = 0; i < user_frame_count; i++) {
+        pmm_free_frame(user_frames[i]);
+    }
+    kfree(user_frames);
+    kfree(kernel_stack);
+    irq_restore(flags);
+    return 0;
 }
 
 uint32_t task_current_id(void) {
@@ -369,6 +488,22 @@ void task_timer_tick(void) {
     need_resched = 1;
 }
 
+void task_schedule_from_interrupt(void) {
+    schedule();
+}
+
+void task_start_scheduler(void) {
+    __asm__ volatile ("cli" : : : "memory");
+    if (current_task != NULL) {
+        current_task->state = TASK_BLOCKED;
+    }
+    need_resched = 1;
+    schedule();
+    for (;;) {
+        __asm__ volatile ("sti; hlt");
+    }
+}
+
 void task_exit(void) {
     uint32_t flags = irq_save_disable();
 
@@ -403,4 +538,54 @@ int task_trampoline_dispatch(void) {
 
 int task_is_user_mode(void) {
     return current_task != NULL && current_task->user_mode;
+}
+
+void task_handle_user_exception(uint32_t vector, uint32_t error_code,
+                                uint32_t fault_address) {
+    if (current_task == NULL || !current_task->user_mode || vector >= 32) {
+        for (;;) {
+            __asm__ volatile ("cli; hlt");
+        }
+    }
+
+    user_exception_counts[vector]++;
+    if (vector == 14 && fault_address == 0x00100000U &&
+        (error_code & 0x7U) == 0x5U) {
+        user_kernel_fault_count++;
+    }
+    if (vector == 14 && fault_address == USER_CODE_BASE &&
+        (error_code & 0x7U) == 0x7U) {
+        user_code_write_fault_count++;
+    }
+    if (vector == 13 && error_code == 0) {
+        user_io_fault_count++;
+    }
+    serial_write("[RING3] user exception vector=");
+    serial_write_hex(vector);
+    serial_write(" error=");
+    serial_write_hex(error_code);
+    serial_write(" address=");
+    serial_write_hex(fault_address);
+    serial_write("\n");
+    task_exit();
+}
+
+uint32_t task_user_reaped_count(void) {
+    return user_reaped_count;
+}
+
+uint32_t task_user_exception_count(uint32_t vector) {
+    return vector < 32 ? user_exception_counts[vector] : 0;
+}
+
+uint32_t task_user_kernel_fault_count(void) {
+    return user_kernel_fault_count;
+}
+
+uint32_t task_user_code_write_fault_count(void) {
+    return user_code_write_fault_count;
+}
+
+uint32_t task_user_io_fault_count(void) {
+    return user_io_fault_count;
 }

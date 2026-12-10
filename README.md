@@ -74,7 +74,7 @@ File principali: [boot/boot.s](boot/boot.s), [boot/grub/grub.cfg](boot/grub/grub
 
 ### 2. GDT — Global Descriptor Table
 
-La GDT definisce i segmenti e i livelli di privilegio. Sono presenti descrittori per Kernel Code e Kernel Data (Ring 0), oltre a descrittori User Code e User Data (Ring 3). La presenza dei descrittori non significa che l'esecuzione utente isolata sia già completa.
+La GDT definisce i segmenti e i livelli di privilegio. Sono presenti descrittori Kernel Code/Data (Ring 0), User Code/Data (Ring 3) e un TSS a 32 bit caricato con \`ltr\`. Il TSS fornisce lo stack Ring 0 aggiornato al cambio task e nega l'I/O diretto da Ring 3.
 
 File principali: [kernel/gdt.c](kernel/gdt.c), [boot/gdt.s](boot/gdt.s), [include/gdt.h](include/gdt.h).
 
@@ -89,7 +89,7 @@ File principali: [kernel/idt.c](kernel/idt.c), [boot/interrupts.s](boot/interrup
 La gestione della memoria è divisa in tre componenti:
 
 - **Physical Memory Manager (PMM):** bitmap dei frame fisici e parsing della memory map Multiboot.
-- **Paging:** Page Directory, Page Tables, mappatura delle pagine, identity mapping iniziale, recursive mapping e invalidazione delle traduzioni.
+- **Paging:** Page Directory, Page Tables, identity map bootstrap limitata, direct map fisica in kernel space, recursive mapping e invalidazione delle traduzioni. Gli address space utente condividono le tabelle kernel con PTE supervisor e hanno frame dedicati per codice read-only e stack read/write.
 - **Kernel Heap:** allocazione dinamica tramite \`kmalloc()\`, \`kzalloc()\` e \`kfree()\`, con suddivisione e coalescing dei blocchi.
 
 File principali: [kernel/pmm.c](kernel/pmm.c), [kernel/paging.c](kernel/paging.c), [kernel/paging.s](kernel/paging.s), [kernel/heap.c](kernel/heap.c), [include/pmm.h](include/pmm.h), [include/paging.h](include/paging.h), [include/heap.h](include/heap.h).
@@ -102,7 +102,7 @@ File principali: [kernel/pic.c](kernel/pic.c), [kernel/irq.c](kernel/irq.c), [dr
 
 ### 6. Multitasking e scheduler
 
-Il kernel dispone di un sistema sperimentale di multitasking: creazione e terminazione dei thread, scheduler round-robin di base, preemption tramite PIT, cessione cooperativa tramite yield, context switch in Assembly e gestione degli stack kernel. Sono presenti strutture iniziali per task Ring 3, ma l'esecuzione utente isolata deve ancora essere completata.
+Il kernel dispone di multitasking sperimentale: thread kernel, scheduler round-robin, preemption tramite PIT differita all'epilogo IRQ, yield, context switch Assembly e stack kernel separati. Un task Ring 3 reale viene avviato tramite \`iret\` e usa il TSS per rientrare nel kernel durante syscall ed eccezioni. Il supporto resta limitato: non è presente un loader ELF né NX per lo stack su paging i386 non-PAE.
 
 File principali: [kernel/task.c](kernel/task.c), [kernel/switch.s](kernel/switch.s), [include/task.h](include/task.h).
 
@@ -117,7 +117,7 @@ L'interfaccia utilizza l'interrupt software \`int 0x80\`. Il numero della chiama
 | \`SYS_GET_TICKS\` | Lettura del contatore PIT |
 | \`SYS_EXIT\` | Terminazione del task corrente |
 
-Sono presenti controlli sugli indirizzi, sulle dimensioni dei buffer e sulle pagine mappate. Questi controlli richiedono ulteriori verifiche nel contesto di un vero user space.
+I buffer \`SYS_WRITE\` sono verificati sull'intero intervallo, includendo overflow, limite user/kernel e ogni pagina attraversata. Il test QEMU da Ring 3 verifica una scrittura valida, un puntatore kernel rifiutato, un ID syscall non valido, ticks, yield e exit.
 
 File principali: [kernel/syscall.c](kernel/syscall.c), [boot/interrupts.s](boot/interrupts.s), [include/syscall.h](include/syscall.h).
 
@@ -168,16 +168,16 @@ La tabella distingue il codice presente dalle funzionalità ancora da completare
 | PIT a 100 Hz | Implementato |
 | Tastiera PS/2 | Implementata |
 | PMM | Implementato |
-| Paging | Implementato |
+| Paging | Implementato; permessi kernel/user verificati su QEMU |
 | Kernel Heap | Implementato |
 | Multitasking kernel | Implementato |
 | Context switch | Implementato |
-| System call | Implementate, da consolidare |
+| System call | Implementate; percorso Ring 3 verificato su QEMU |
 | ATA PIO | Implementato per il dispositivo previsto |
 | VFS | Implementato |
 | FAT16 | Lettura e scrittura di base |
 | Shell | Implementata in kernel space |
-| Infrastruttura Ring 3 | Parzialmente implementata |
+| Infrastruttura Ring 3 | Transizione, syscall e fault di protezione verificati su QEMU; supporto sperimentale |
 | Isolamento effettivo Ring 3 | Da completare |
 | FAT32 | Da implementare |
 | Networking | Da implementare |
@@ -392,15 +392,9 @@ make test
 make test-qemu
 \`\`\`
 
-Il flusso di test utilizza QEMU e registra output in \`build/test-results.log\`. I marcatori positivi devono essere verificati insieme agli eventuali messaggi di errore: la sola presenza di una stringa di successo non dimostra che tutti i controlli siano passati.
+Il target avvia un kernel con \`ring3-selftest\` e usa \`isa-debug-exit\`: richiede exit status QEMU \`33\`, tutti i marcatori seriali previsti e nessun marcatore di panic/fallimento. Il test crea task Ring 3 che eseguono syscall reali; include lettura di un indirizzo kernel non mappato user, scrittura sul codice read-only e I/O port negato, oltre a verifica di yield, exit e recupero dei frame fisici. Il log viene scritto in \`build/test-results.log\`.
 
-In particolare, il log versionato ha riportato anche:
-
-\`\`\`text
-[SYSCALL] result validation failed
-\`\`\`
-
-Il controllo dei risultati deve quindi essere rafforzato prima di considerare la suite affidabile.
+Questa suite non sostituisce test separati di preemption timer, persistenza FAT16 o stress del lifecycle.
 
 ### Debugging con GDB
 
@@ -515,25 +509,22 @@ Obiettivo: rendere il kernel più affidabile e preparare le funzionalità avanza
 
 #### 8.1 Completamento Ring 3 — Priorità critica
 
+**Stato: PERCORSO BASE IMPLEMENTATO E VERIFICATO SU QEMU; SUPPORTO SPERIMENTALE**
+
 - Verificare GDT e segmenti utente.
 - Correggere e verificare \`task_create_user()\`.
 - Implementare correttamente stack utente e stack kernel per le transizioni di privilegio.
 - Verificare il frame iniziale ripristinato dal context switch e il ritorno tramite \`iret\`.
 - Avviare un task Ring 3 reale.
 - Verificare le syscall da user space.
-- Verificare che un task utente non possa accedere alla memoria kernel.
-- Verificare terminazione e rilascio delle risorse.
+- Verificare che un task utente non possa accedere alla memoria kernel. **Verificato con page fault QEMU.**
+- Verificare terminazione e rilascio delle risorse. **Verificati con syscall exit e confronto dei frame liberi.**
 
-La presenza di descrittori GDT o di una funzione di creazione task utente non dimostra che l'isolamento sia funzionante.
+Il percorso assembly del self-test non è un loader di programmi generale; su i386 non-PAE non è disponibile il bit NX, quindi il codice è read-only ma la pagina stack non è non-eseguibile.
 
 #### 8.2 Hardening delle System Call — Priorità alta
 
-- Validare puntatori e intervalli dei buffer.
-- Verificare i permessi delle pagine, non soltanto la loro presenza.
-- Impedire accessi alla memoria kernel.
-- Gestire indirizzi non validi e overflow.
-- Definire codici di errore coerenti.
-- Testare le syscall da un vero task utente.
+Il percorso `SYS_WRITE` valida intervallo completo, overflow, limite user/kernel e permessi USER su ogni pagina; il self-test Ring 3 prova puntatore kernel e ID syscall invalido. Rimangono da aggiungere casi cross-page e ulteriori test dei limiti.
 
 #### 8.3 Consolidamento FAT16 e VFS — Priorità alta
 
@@ -553,11 +544,9 @@ La presenza di descrittori GDT o di una funzione di creazione task utente non di
 
 #### 8.5 Test automatici — Priorità alta
 
-- Correggere i controlli di \`make test\`.
-- Fallire in presenza di marcatori di errore.
-- Separare test di boot e test funzionali.
-- Aggiungere casi per eccezioni, syscall, task e persistenza FAT16.
-- Rendere i test ripetibili e privi di falsi positivi.
+- **Implementato:** \`make test\` e \`make test-qemu\` verificano exit status QEMU, marcatori funzionali Ring 3 e assenza di errori/panic.
+- **Verificato:** PMM alloc/free, heap, syscall, protezione paging, TSS I/O, yield, exit e reclamazione dei frame.
+- Da aggiungere: test isolati di preemption timer, paging edge cases e persistenza FAT16.
 
 #### 8.6 Diagnostica — Priorità media
 
@@ -572,13 +561,12 @@ Ordine operativo consigliato:
 
 | Ordine | Attività | Priorità |
 |---|---|---|
-| 1 | Correzione task utente e stack Ring 3 | Critica |
-| 2 | Verifica transizioni Ring 0 / Ring 3 | Critica |
-| 3 | Hardening delle syscall | Alta |
-| 4 | Consolidamento FAT16 e VFS | Alta |
-| 5 | Correzione e ampliamento test automatici | Alta |
-| 6 | Miglioramento shell | Media |
-| 7 | Consolidamento panic e diagnostica | Media |
+| 1 | Estendere i test Ring 3 a preemption timer e più address space | Alta |
+| 2 | Hardening syscall e test dei buffer cross-page | Alta |
+| 3 | Consolidamento FAT16 e VFS | Alta |
+| 4 | Correzione e ampliamento test automatici | Alta |
+| 5 | Miglioramento shell | Media |
+| 6 | Consolidamento panic e diagnostica | Media |
 
 Una fase è completata soltanto quando il codice è implementato, compila senza warning o errori, i test pertinenti sono stati eseguiti e verificati, le limitazioni sono documentate e il README è aggiornato.
 
@@ -653,6 +641,7 @@ Questa sezione rappresenta la cronologia operativa del progetto. **Ogni AI Agent
 |---|---|---|---|---|---|
 | 2026-12-10 | 20:40 | ChatGPT | Ristrutturazione e aggiornamento README | Completato | Documentazione riorganizzata e aggiornata sulla base dell'ispezione del repository e del confronto con la roadmap. |
 | 2026-12-10 | 19:49 | Copilot SDK (AI assistant) | Analisi e prima correzione infrastruttura Ring 3 | Parziale | Modificati GDT/TSS, frame task utente, pagine utente, syscall permission checks e scheduler timer. Build `make clean all` verificata. `make test` eseguito su QEMU ma non superato: mancavano i marcatori positivi della suite e il task Ring 3 end-to-end non è stato dichiarato completo. |
+| 2026-12-10 | 20:35 | Copilot SDK (AI assistant) | Isolamento Ring 3 e test end-to-end QEMU | Completato per il percorso sperimentale | Direct map kernel separata dall'heap, tabelle kernel condivise supervisor, frame utente dedicati, TSS/I/O, syscall e teardown verificati. `make clean all`, `make image`, `make bios-iso`, `make test` e `make test-qemu` superati; log seriale con exit status QEMU 33. Restano loader generale, NX, preemption test dedicato, edge case cross-page e consolidamento panic. |
 
 ### Template per nuove registrazioni
 
@@ -684,9 +673,9 @@ Questa sezione raccoglie i problemi tecnici individuati e le modifiche proposte.
 
 File coinvolti: \`kernel/task.c\`, \`kernel/switch.s\`, \`kernel/gdt.c\`, \`include/task.h\`.
 
-È stata corretta la predisposizione iniziale con TSS/stack Ring 0 separato, frame context/iret e creazione di uno spazio indirizzi utente dedicato. Il cambio d'indirizzo e i permessi USER sono implementati nel codice, ma non è ancora stato superato un test end-to-end affidabile da un vero task Ring 3. Non dichiarare completato l'isolamento effettivo fino alla verifica QEMU.
+**Stato: percorso base risolto e verificato su QEMU; supporto generale ancora limitato.**
 
-**Proposta:** rivedere frame iniziale, stack utente e stack kernel per le transizioni di privilegio; verificare il ritorno tramite \`iret\`, le mappature e il rilascio delle risorse. Non dichiarare completato Ring 3 prima di un test end-to-end.
+La mappatura usa frame PMM dedicati per codice e stack; le pagine kernel restano supervisor in entrambe le tabelle paging, codice utente read-only e stack read/write. QEMU ha verificato l'ingresso tramite \`iret\`, syscall/yield/exit, page fault su memoria kernel, scrittura negata sul codice, I/O negato e recupero dei frame. Non sono presenti loader ELF, NX o test approfonditi multi-processo/preemption.
 
 ### 2. Validazione delle system call
 
@@ -694,9 +683,9 @@ File coinvolti: \`kernel/task.c\`, \`kernel/switch.s\`, \`kernel/gdt.c\`, \`incl
 
 File coinvolti: \`kernel/syscall.c\`, \`include/syscall.h\`, \`kernel/paging.c\`, \`kernel/task.c\`.
 
-I controlli presenti devono essere verificati nel contesto di un vero task utente. La verifica che una pagina sia mappata non dimostra che sia accessibile con i privilegi richiesti.
+**Stato: controllo di SYS_WRITE verificato nel percorso Ring 3; casi limite da ampliare.**
 
-**Proposta:** controllare permessi e intervalli, impedire accessi alla memoria kernel, gestire indirizzi non validi e overflow e testare le syscall da Ring 3.
+I controlli verificano intervallo completo, overflow, limite user/kernel e pagine user mappate. Il test QEMU respinge il puntatore kernel e un ID syscall non valido. Restano test dedicati per buffer cross-page, lunghezze ai limiti e policy di accesso per syscall future.
 
 ### 3. Test automatici non sufficientemente rigorosi
 
@@ -704,15 +693,11 @@ I controlli presenti devono essere verificati nel contesto di un vero task utent
 
 File coinvolti: \`Makefile\`, \`tools/run-tests.sh\`, \`build/test-results.log\`.
 
-Il controllo dei risultati deve verificare non soltanto la presenza di marcatori positivi, ma anche l'assenza di errori. Nel log versionato compare:
+**Stato: migliorato e verificato per il self-test Ring 3.**
 
-\`\`\`text
-[SYSCALL] result validation failed
-\`\`\`
+Lo script controlla l'exit status di QEMU, i marcatori funzionali e l'assenza di panic/fallimenti; il kernel emette i marcatori finali soltanto dopo le asserzioni e il controllo della reclamazione dei frame. Il log aggiornato è \`build/test-results.log\`.
 
-Lo script di supporto non deve essere considerato, da solo, una suite funzionale completa.
-
-**Proposta:** implementare controlli espliciti sui risultati, fallire in presenza di marcatori di errore, separare test automatici e messaggi informativi e rendere ripetibili le verifiche.
+Restano da aggiungere test funzionali separati per preemption timer, test paging più ampi e persistenza FAT16.
 
 ### 4. Gestione delle routine panic
 
@@ -774,11 +759,11 @@ L'ISO attuale è verificata con BIOS/Legacy e Multiboot v1. Non è disponibile u
 
 | Modifica | Obiettivo | Priorità |
 |---|---|---|
-| Correzione \`task_create_user()\` | Rendere corretto il frame iniziale | Critica |
-| Gestione stack utente | Evitare leak e problemi di lifecycle | Critica |
-| Isolamento delle pagine | Separare kernel e user space | Critica |
-| Hardening syscall | Migliorare la sicurezza | Alta |
-| Correzione \`make test\` | Eliminare falsi positivi | Alta |
+| Correzione \`task_create_user()\` | Frame iniziale e task Ring 3 reale | Verificata su QEMU |
+| Gestione stack utente | Frame dedicati e lifecycle | Verificata su QEMU |
+| Isolamento delle pagine | Separare kernel e user space | Verificato su QEMU |
+| Hardening syscall | Migliorare la sicurezza | Base verificata; edge case aperti |
+| Correzione \`make test\` | Exit status e asserzioni end-to-end | Verificata su QEMU |
 | Unificazione panic | Evitare implementazioni duplicate | Alta |
 | Test FAT16 | Migliorare affidabilità | Alta |
 | Miglioramento shell | Migliorare parsing e usabilità | Media |

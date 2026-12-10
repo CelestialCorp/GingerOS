@@ -42,7 +42,8 @@ struct tss_entry {
     uint32_t fs;
     uint32_t gs;
     uint32_t ldtr;
-    uint32_t iopb;
+    uint16_t trap;
+    uint16_t iopb;
 } __attribute__((packed));
 
 extern void gdt_flush(uint32_t gdt_pointer);
@@ -50,6 +51,8 @@ extern void gdt_flush(uint32_t gdt_pointer);
 static struct gdt_entry gdt[6];
 static struct gdt_pointer gdt_ptr;
 static struct tss_entry tss;
+
+_Static_assert(sizeof(struct tss_entry) == 104, "invalid 32-bit TSS size");
 
 static void gdt_set_entry(unsigned int index, uint32_t base, uint32_t limit,
                           uint8_t access, uint8_t granularity) {
@@ -63,6 +66,8 @@ static void gdt_set_entry(unsigned int index, uint32_t base, uint32_t limit,
 }
 
 void gdt_init(void) {
+    tss.ss0 = SEG_KERNEL_DATA;
+    tss.iopb = sizeof(tss);
     gdt_ptr.limit = (uint16_t)(sizeof(gdt) - 1);
     gdt_ptr.base = (uint32_t)(uintptr_t)&gdt;
 
@@ -72,7 +77,7 @@ void gdt_init(void) {
     gdt_set_entry(3, 0, 0xFFFFFFFF, 0xFA, 0xCF);      /* User code (ring 3) */
     gdt_set_entry(4, 0, 0xFFFFFFFF, 0xF2, 0xCF);      /* User data (ring 3) */
     gdt_set_entry(5, (uint32_t)(uintptr_t)&tss,
-                  sizeof(tss) - 1U, 0x89, 0x40);         /* TSS */
+                  sizeof(tss) - 1U, 0x89, 0x00);      /* TSS */
 
     gdt_flush((uint32_t)(uintptr_t)&gdt_ptr);
 }

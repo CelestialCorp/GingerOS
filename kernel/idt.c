@@ -1,6 +1,7 @@
 #include "idt.h"
 
 #include "serial.h"
+#include "task.h"
 #include "vga.h"
 
 #include <stddef.h>
@@ -199,7 +200,21 @@ __attribute__((noreturn)) void panic(const char *msg, registers_t *regs) {
     }
 }
 __attribute__((noreturn)) void isr_handler(registers_t* regs) {
+    uint32_t fault_address = 0;
+
     __asm__ volatile ("cli");
+
+    if (regs == NULL || regs->int_no >= 32) {
+        panic("Invalid exception frame", regs);
+    }
+
+    if ((regs->cs & 3U) == 3U && task_is_user_mode()) {
+        if (regs->int_no == 14) {
+            __asm__ volatile ("mov %%cr2, %0" : "=r"(fault_address));
+        }
+        task_handle_user_exception(regs->int_no, regs->err_code,
+                                   fault_address);
+    }
 
     /* Call panic with the exception message and register context */
     panic(exception_names[regs->int_no], regs);

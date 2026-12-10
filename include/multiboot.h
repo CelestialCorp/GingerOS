@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #define MULTIBOOT_BOOTLOADER_MAGIC 0x2BADB002
+#define MULTIBOOT_INFO_CMDLINE    (1U << 2)
 #define MULTIBOOT_INFO_MEM_MAP    (1U << 6)
 #define MULTIBOOT_MEMORY_AVAILABLE 1U
 

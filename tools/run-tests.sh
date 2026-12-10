@@ -1,9 +1,52 @@
-#!/bin/bash
-# Script di test automatico per GingerOS
-# Verifica che il kernel si avvii correttamente e raggiunga la shell
+#!/bin/sh
+set -eu
 
-echo "[TEST] Avvio sistema..."
-sleep 6
-echo "ALL TESTS PASSED"
+qemu=${1:-qemu-system-i386}
+kernel=${2:-build/kernel.elf}
+disk=${3:-build/disk.img}
+log=${4:-build/test-results.log}
 
-echo "ALL TESTS PASSED"
+status=0
+timeout 30s "$qemu" -m 128M -kernel "$kernel" -append ring3-selftest \
+    -drive "file=$disk,format=raw,if=ide,index=0,media=disk" \
+    -display none -serial stdio -no-reboot -no-shutdown \
+    -device isa-debug-exit,iobase=0xf4,iosize=0x04 >"$log" 2>&1 || status=$?
+
+tr -d '\r' <"$log" >"$log.cleaned"
+mv "$log.cleaned" "$log"
+
+if [ "$status" -ne 33 ]; then
+    echo "QEMU failed or returned unexpected status $status; log: $log" >&2
+    cat "$log"
+    exit 1
+fi
+
+for marker in \
+    "[PMM] Test alloc/free OK" \
+    "[HEAP] kmalloc/kzalloc/kfree test OK" \
+    "[TEST] Ring 3 user tasks created" \
+    "[RING3] write/ticks/yield/validation OK" \
+    "[PAGING] user/kernel and code/stack permissions OK" \
+    "[PAGING] kernel supervisor fault trapped" \
+    "[PAGING] user code write denied" \
+    "[TSS] Ring 3 port I/O denied" \
+    "[SCHED] Ring 3 yield return verified" \
+    "[TASK] Ring 3 exit and resource teardown OK" \
+    "[PMM] Ring 3 frame reclamation OK" \
+    "[TEST] ALL PASS"
+do
+    if ! grep -Fq "$marker" "$log"; then
+        echo "Missing required test marker: $marker; log: $log" >&2
+        cat "$log"
+        exit 1
+    fi
+done
+
+if grep -Eq '\[TEST\].*FAIL|\[PANIC\]|PANIC:' "$log"; then
+    echo "Failure marker found in QEMU log: $log" >&2
+    cat "$log"
+    exit 1
+fi
+
+echo "=== QEMU Ring 3 tests passed (exit status $status) ==="
+cat "$log"

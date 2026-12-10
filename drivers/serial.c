@@ -69,9 +69,9 @@ void serial_write_hex(uint32_t value) {
     static const char digits[] = "0123456789ABCDEF";
     char buffer[11] = "0x00000000";
 
-    for (int i = 7; i >= 0; i--) {
-        buffer[8 - i] = digits[(value >> (i * 4)) & 0xF];
+    for (size_t i = 0; i < 8; i++) {
+        unsigned int shift = (unsigned int)((7U - i) * 4U);
+        buffer[i + 2U] = digits[(value >> shift) & 0x0FU];
     }
-    buffer[10] = '\0';
     serial_write(buffer);
 }

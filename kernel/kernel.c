@@ -1,6 +1,7 @@
 #include "gdt.h"
 #include "heap.h"
 #include "idt.h"
+#include "io.h"
 #include "ata.h"
 #include "fat.h"
 #include "keyboard.h"
@@ -18,6 +19,13 @@
 
 #include <stddef.h>
 #include <stdint.h>
+
+#define RING3_SELFTEST_TASK_COUNT 4U
+#define RING3_SELFTEST_USER_DATA_FRAMES_PER_TASK 2U
+#define RING3_SELFTEST_ADDRESS_SPACE_FRAMES_PER_TASK 3U
+#define RING3_SELFTEST_FRAMES_PER_TASK \
+    (RING3_SELFTEST_USER_DATA_FRAMES_PER_TASK + \
+     RING3_SELFTEST_ADDRESS_SPACE_FRAMES_PER_TASK)
 
 static void log_msg(const char* msg, uint8_t vga_color) {
     vga_write(msg, vga_color);
@@ -157,7 +165,7 @@ static void syscall_tester(void) {
 
     if (write_result == (int32_t)(sizeof(message) - 1) &&
         yield_result == 0 && ticks_after >= ticks_before &&
-        invalid_write_result == -1) {
+        invalid_write_result == -14) {
         (void)syscall_write(passed, sizeof(passed) - 1);
     } else {
         (void)syscall_write(failed, sizeof(failed) - 1);
@@ -165,7 +173,107 @@ static void syscall_tester(void) {
     syscall_exit();
 }
 
+extern const uint8_t ring3_syscall_test_start[];
+extern const uint8_t ring3_syscall_test_end[];
+extern const uint8_t ring3_memory_fault_test_start[];
+extern const uint8_t ring3_memory_fault_test_end[];
+extern const uint8_t ring3_code_write_fault_test_start[];
+extern const uint8_t ring3_code_write_fault_test_end[];
+extern const uint8_t ring3_io_fault_test_start[];
+extern const uint8_t ring3_io_fault_test_end[];
+
+static uint32_t ring3_expected_free_frames;
+
+static int has_selftest_argument(uint32_t mb_info_addr) {
+    const multiboot_info_t* info =
+        (const multiboot_info_t*)(uintptr_t)mb_info_addr;
+    const char* command_line;
+    static const char expected[] = "ring3-selftest";
+    size_t cursor = 0;
+
+    if (mb_info_addr == 0 ||
+        (info->flags & MULTIBOOT_INFO_CMDLINE) == 0 ||
+        info->cmdline == 0) {
+        return 0;
+    }
+
+    command_line = (const char*)(uintptr_t)info->cmdline;
+    while (cursor < 256U && command_line[cursor] != '\0') {
+        size_t start;
+        size_t length;
+
+        while (cursor < 256U &&
+               (command_line[cursor] == ' ' ||
+                command_line[cursor] == '\t')) {
+            cursor++;
+        }
+        start = cursor;
+        while (cursor < 256U && command_line[cursor] != '\0' &&
+               command_line[cursor] != ' ' &&
+               command_line[cursor] != '\t') {
+            cursor++;
+        }
+        length = cursor - start;
+        if (length == sizeof(expected) - 1U) {
+            size_t i;
+            for (i = 0; i < length; i++) {
+                if (command_line[start + i] != expected[i]) {
+                    break;
+                }
+            }
+            if (i == length) {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static void ring3_test_monitor(void) {
+    while (task_user_reaped_count() < RING3_SELFTEST_TASK_COUNT) {
+        task_yield();
+    }
+
+    if (task_user_reaped_count() == RING3_SELFTEST_TASK_COUNT &&
+        pmm_get_free_frames() == ring3_expected_free_frames &&
+        task_user_exception_count(14) == 2U &&
+        task_user_exception_count(13) == 1U &&
+        task_user_kernel_fault_count() == 1U &&
+        task_user_code_write_fault_count() == 1U &&
+        task_user_io_fault_count() == 1U) {
+        serial_write("[PAGING] user/kernel and code/stack permissions OK\n");
+        serial_write("[PAGING] kernel supervisor fault trapped\n");
+        serial_write("[PAGING] user code write denied\n");
+        serial_write("[TSS] Ring 3 port I/O denied\n");
+        serial_write("[SCHED] Ring 3 yield return verified\n");
+        serial_write("[TASK] Ring 3 exit and resource teardown OK\n");
+        serial_write("[PMM] Ring 3 frame reclamation OK\n");
+        serial_write("[TEST] ALL PASS\n");
+        outb(0xF4, 0x10);
+    } else {
+        serial_write("[TEST] expected free frames=");
+        serial_write_hex(ring3_expected_free_frames);
+        serial_write(" actual=");
+        serial_write_hex(pmm_get_free_frames());
+        serial_write("\n[TEST] reaped=");
+        serial_write_hex(task_user_reaped_count());
+        serial_write(" pf=");
+        serial_write_hex(task_user_exception_count(14));
+        serial_write(" gp=");
+        serial_write_hex(task_user_exception_count(13));
+        serial_write("\n");
+        serial_write("[TEST] Ring 3 validation FAILED\n");
+        outb(0xF4, 0x11);
+    }
+
+    for (;;) {
+        __asm__ volatile ("cli; hlt");
+    }
+}
+
 void kernel_main(uint32_t magic, uint32_t mb_info_addr) {
+    int selftest_mode = has_selftest_argument(mb_info_addr);
+
     __asm__ volatile ("cli");
     vga_clear(0x07);
     int ser_ok = serial_init();
@@ -204,7 +312,8 @@ void kernel_main(uint32_t magic, uint32_t mb_info_addr) {
         log_msg("[PAGING] Inizializzazione fallita\n", 0x0C);
         halt_kernel();
     }
-    log_msg("[PAGING] Identity map attiva; CR0.PG=1\n", 0x0A);
+    log_msg("[PAGING] Bootstrap identity/direct map attive; CR0.PG=1\n",
+            0x0A);
 
     if (heap_init() != 0 || heap_self_test() != 0) {
         log_msg("[HEAP] Test allocazione/coalescing fallito\n", 0x0C);
@@ -261,11 +370,44 @@ void kernel_main(uint32_t magic, uint32_t mb_info_addr) {
         log_msg("[WARN] Inizializzazione tastiera fallita\n", 0x0E);
     }
 
-    if (task_init() != 0 ||
-        task_create(worker_a, 4096, "worker_a") == 0 ||
-        task_create(worker_b, 4096, "worker_b") == 0 ||
-        task_create(syscall_tester, 4096, "syscall_tester") == 0 ||
-        task_create(shell_main, 8192, "shell") == 0) {
+    if (task_init() != 0) {
+        log_msg("[TASK] Creazione dei thread fallita\n", 0x0C);
+        halt_kernel();
+    }
+
+    if (selftest_mode) {
+        if (task_create_user(
+                ring3_syscall_test_start,
+                (size_t)(ring3_syscall_test_end -
+                         ring3_syscall_test_start),
+                PAGE_SIZE, "ring3-syscall") == 0 ||
+            task_create_user(
+                ring3_memory_fault_test_start,
+                (size_t)(ring3_memory_fault_test_end -
+                         ring3_memory_fault_test_start),
+                PAGE_SIZE, "ring3-memory-fault") == 0 ||
+            task_create_user(
+                ring3_code_write_fault_test_start,
+                (size_t)(ring3_code_write_fault_test_end -
+                     ring3_code_write_fault_test_start),
+                PAGE_SIZE, "ring3-code-write-fault") == 0 ||
+            task_create_user(
+                ring3_io_fault_test_start,
+                (size_t)(ring3_io_fault_test_end -
+                         ring3_io_fault_test_start),
+                PAGE_SIZE, "ring3-io-fault") == 0 ||
+            task_create(ring3_test_monitor, 4096, "ring3-test-monitor") == 0) {
+            log_msg("[TASK] Creazione dei test Ring 3 fallita\n", 0x0C);
+            halt_kernel();
+        }
+        ring3_expected_free_frames =
+            pmm_get_free_frames() + RING3_SELFTEST_TASK_COUNT *
+                                        RING3_SELFTEST_FRAMES_PER_TASK;
+        serial_write("[TEST] Ring 3 user tasks created\n");
+    } else if (task_create(worker_a, 4096, "worker_a") == 0 ||
+               task_create(worker_b, 4096, "worker_b") == 0 ||
+               task_create(syscall_tester, 4096, "syscall_tester") == 0 ||
+               task_create(shell_main, 8192, "shell") == 0) {
         log_msg("[TASK] Creazione dei thread fallita\n", 0x0C);
         halt_kernel();
     }
@@ -274,15 +416,5 @@ void kernel_main(uint32_t magic, uint32_t mb_info_addr) {
     log_msg("[PIC] IRQ0/IRQ1 attivi; IRQ2-15 mascherati\n", 0x0A);
     log_msg("[READY] Abilitazione interrupt hardware\n", 0x0B);
     __asm__ volatile ("sti");
-    task_yield();
-
-    uint32_t last_logged_tick = 0;
-    for (;;) {
-        uint32_t current_ticks = pit_get_ticks();
-        if (current_ticks - last_logged_tick >= 100U) {
-            last_logged_tick += 100U;
-            serial_write("[PIT] 100 ticks\n");
-        }
-        __asm__ volatile ("sti; hlt");
-    }
+    task_start_scheduler();
 }

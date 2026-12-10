@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #define MAX_TASKS 32U
+#define MAX_USER_PAGES 64U
 
 typedef enum {
     TASK_UNUSED,
@@ -26,6 +27,8 @@ typedef struct task {
     uint32_t kernel_stack_top;
     uint32_t* user_stack_base;
     size_t user_stack_size;
+    uint32_t* user_frames;
+    size_t user_frame_count;
     const char* name;
     void (*entry)(void);
     int user_mode;
@@ -34,14 +37,24 @@ typedef struct task {
 int task_init(void);
 uint32_t task_create(void (*entry)(void), size_t stack_size,
                      const char* name);
-uint32_t task_create_user(void (*entry)(void), size_t stack_size,
-                          const char* name);
+uint32_t task_create_user(const uint8_t* code, size_t code_size,
+                          size_t stack_size, const char* name);
 size_t task_snapshot(task_t* tasks_out, size_t capacity);
 uint32_t task_current_id(void);
 void task_yield(void);
 void task_timer_tick(void);
+void task_schedule_from_interrupt(void);
 void task_exit(void) __attribute__((noreturn));
+void task_start_scheduler(void) __attribute__((noreturn));
 void task_start_current(void);
 int task_is_user_mode(void);
+void task_handle_user_exception(uint32_t vector, uint32_t error_code,
+                                uint32_t fault_address)
+    __attribute__((noreturn));
+uint32_t task_user_reaped_count(void);
+uint32_t task_user_exception_count(uint32_t vector);
+uint32_t task_user_kernel_fault_count(void);
+uint32_t task_user_code_write_fault_count(void);
+uint32_t task_user_io_fault_count(void);
 
 #endif
