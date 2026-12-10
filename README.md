@@ -178,7 +178,7 @@ La tabella distingue il codice presente dalle funzionalità ancora da completare
 | FAT16 | Lettura e scrittura di base |
 | Shell | Implementata in kernel space |
 | Infrastruttura Ring 3 | Transizione, syscall e fault di protezione verificati su QEMU; supporto sperimentale |
-| Isolamento effettivo Ring 3 | Da completare |
+| Isolamento Ring 3 | Base verificata su QEMU; supporto generale e casi limite da consolidare |
 | FAT32 | Da implementare |
 | Networking | Da implementare |
 | Interfaccia grafica | Da implementare |
@@ -250,7 +250,8 @@ GingerOS/
 │   ├── shell.c
 │   ├── switch.s
 │   ├── syscall.c
-│   └── task.c
+│   ├── task.c
+│   └── user_test.s
 ├── tools/
 │   ├── mkdisk.py
 │   └── run-tests.sh
@@ -477,7 +478,7 @@ Obiettivo: introdurre la gestione dei task e la comunicazione tramite system cal
 
 Attività presenti: strutture task, creazione thread, thread idle, scheduler di base, context switch Assembly, preemption PIT, yield, terminazione thread e interfaccia \`int 0x80\` con \`SYS_WRITE\`, \`SYS_GET_TICKS\`, \`SYS_YIELD\` e \`SYS_EXIT\`.
 
-Da consolidare: test dei casi limite, lifecycle degli stack, validazione degli argomenti e verifica da un vero task utente.
+Verificato su QEMU: ingresso reale in Ring 3, syscall, yield/exit e fault di protezione. Da consolidare: test dei casi limite, lifecycle degli stack, validazione degli argomenti, preemption timer dedicata e gestione di più address space.
 
 ### Fase 6 — Storage, Filesystem & Shell
 
@@ -639,6 +640,7 @@ Questa sezione rappresenta la cronologia operativa del progetto. **Ogni AI Agent
 
 | Data | Ora | Agente | Processo | Esito | Note |
 |---|---|---|---|---|---|
+| 2026-12-10 | 20:51 | ChatGPT | Revisione finale della documentazione Ring 3 | Completato | Allineati tabella componenti e Fase 5 alla verifica QEMU pubblicata; restano esplicitate le limitazioni e i test ancora necessari. |
 | 2026-12-10 | 20:40 | ChatGPT | Ristrutturazione e aggiornamento README | Completato | Documentazione riorganizzata e aggiornata sulla base dell'ispezione del repository e del confronto con la roadmap. |
 | 2026-12-10 | 19:49 | Copilot SDK (AI assistant) | Analisi e prima correzione infrastruttura Ring 3 | Parziale | Modificati GDT/TSS, frame task utente, pagine utente, syscall permission checks e scheduler timer. Build `make clean all` verificata. `make test` eseguito su QEMU ma non superato: mancavano i marcatori positivi della suite e il task Ring 3 end-to-end non è stato dichiarato completo. |
 | 2026-12-10 | 20:35 | Copilot SDK (AI assistant) | Isolamento Ring 3 e test end-to-end QEMU | Completato per il percorso sperimentale | Direct map kernel separata dall'heap, tabelle kernel condivise supervisor, frame utente dedicati, TSS/I/O, syscall e teardown verificati. `make clean all`, `make image`, `make bios-iso`, `make test` e `make test-qemu` superati; log seriale con exit status QEMU 33. Restano loader generale, NX, preemption test dedicato, edge case cross-page e consolidamento panic. |
