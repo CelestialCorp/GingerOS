@@ -27,9 +27,12 @@ context_switch:
     ret
 
 task_trampoline:
-    ; Check if current task is user mode; if so, enter via iret
     call task_trampoline_dispatch
+    test eax, eax
+    jnz .enter_user
     jmp .halt
+.enter_user:
+    iret
 .halt:
     cli
     hlt

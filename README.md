@@ -652,6 +652,7 @@ Questa sezione rappresenta la cronologia operativa del progetto. **Ogni AI Agent
 | Data | Ora | Agente | Processo | Esito | Note |
 |---|---|---|---|---|---|
 | 2026-12-10 | 20:40 | ChatGPT | Ristrutturazione e aggiornamento README | Completato | Documentazione riorganizzata e aggiornata sulla base dell'ispezione del repository e del confronto con la roadmap. |
+| 2026-12-10 | 19:49 | Copilot SDK (AI assistant) | Analisi e prima correzione infrastruttura Ring 3 | Parziale | Modificati GDT/TSS, frame task utente, pagine utente, syscall permission checks e scheduler timer. Build `make clean all` verificata. `make test` eseguito su QEMU ma non superato: mancavano i marcatori positivi della suite e il task Ring 3 end-to-end non è stato dichiarato completo. |
 
 ### Template per nuove registrazioni
 
@@ -683,7 +684,7 @@ Questa sezione raccoglie i problemi tecnici individuati e le modifiche proposte.
 
 File coinvolti: \`kernel/task.c\`, \`kernel/switch.s\`, \`kernel/gdt.c\`, \`include/task.h\`.
 
-L'infrastruttura per l'esecuzione utente è predisposta, ma la costruzione del frame iniziale e la gestione del ciclo di vita degli stack richiedono correzioni e verifiche. Non è ancora dimostrato un isolamento effettivo dei task utente.
+È stata corretta la predisposizione iniziale con TSS/stack Ring 0 separato, frame context/iret e creazione di uno spazio indirizzi utente dedicato. Il cambio d'indirizzo e i permessi USER sono implementati nel codice, ma non è ancora stato superato un test end-to-end affidabile da un vero task Ring 3. Non dichiarare completato l'isolamento effettivo fino alla verifica QEMU.
 
 **Proposta:** rivedere frame iniziale, stack utente e stack kernel per le transizioni di privilegio; verificare il ritorno tramite \`iret\`, le mappature e il rilascio delle risorse. Non dichiarare completato Ring 3 prima di un test end-to-end.
 

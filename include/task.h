@@ -21,6 +21,11 @@ typedef struct task {
     uint32_t* stack_base;
     size_t stack_size;
     uint32_t page_directory;
+    uint32_t* kernel_stack_base;
+    size_t kernel_stack_size;
+    uint32_t kernel_stack_top;
+    uint32_t* user_stack_base;
+    size_t user_stack_size;
     const char* name;
     void (*entry)(void);
     int user_mode;

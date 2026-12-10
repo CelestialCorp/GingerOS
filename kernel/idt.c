@@ -182,7 +182,7 @@ __attribute__((noreturn)) void panic(const char *msg, registers_t *regs) {
     }
 
     serial_write("Stack trace:\n");
-    uint32_t *ebp = (uint32_t *)regs->ebp;
+    uint32_t *ebp = regs ? (uint32_t *)regs->ebp : NULL;
     for (int i = 0; i < 8 && ebp; i++) {
         uint32_t *args = ebp + 1;
         serial_write("  [0x");

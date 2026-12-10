@@ -56,10 +56,10 @@ static int syscall_buffer_is_mapped(uint32_t address, uint32_t length) {
         return 0;
     }
 
-    /* Verify every page in the range is present in the page tables */
+    /* Verify every page is present and accessible to user mode. */
     page = (uint64_t)address & ~(uint64_t)(PAGE_SIZE - 1U);
     while (page < end) {
-        if (!paging_is_mapped((uint32_t)page)) {
+        if (!paging_is_user_mapped((uint32_t)page)) {
             return 0;
         }
         page += PAGE_SIZE;

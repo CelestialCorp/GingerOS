@@ -15,6 +15,8 @@ gdt_flush:
     mov fs, ax
     mov gs, ax
     mov ss, ax
+    mov ax, 0x28
+    ltr ax
     ret
 
 section .note.GNU-stack noalloc noexec nowrite progbits

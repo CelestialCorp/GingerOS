@@ -147,8 +147,169 @@ int paging_is_mapped(uint32_t virt_addr) {
     return (table[table_index] & PAGE_PRESENT) != 0;
 }
 
+int paging_is_user_mapped(uint32_t virt_addr) {
+    uint32_t directory_index = virt_addr >> PAGE_DIRECTORY_SHIFT;
+    uint32_t table_index = (virt_addr >> PAGE_TABLE_SHIFT) & 0x3FFU;
+    uint32_t* directory;
+    uint32_t pde;
+    uint32_t* table;
+
+    if (!paging_active ||
+        directory_index == PAGE_DIRECTORY_RECURSIVE_INDEX) {
+        return 0;
+    }
+
+    directory = (uint32_t*)(uintptr_t)PAGE_DIRECTORY_RECURSIVE;
+    pde = directory[directory_index];
+    if ((pde & PAGE_PRESENT) == 0) {
+        return 0;
+    }
+    table = (uint32_t*)(uintptr_t)(PAGE_TABLE_RECURSIVE_BASE +
+                                    directory_index * PAGE_SIZE);
+    return ((table[table_index] & (PAGE_PRESENT | PAGE_USER)) ==
+            (PAGE_PRESENT | PAGE_USER));
+}
+
+static int paging_map_page_in_directory(uint32_t* directory,
+                                        uint32_t virt_addr,
+                                        uint32_t phys_addr,
+                                        uint32_t flags) {
+    uint32_t directory_index = virt_addr >> PAGE_DIRECTORY_SHIFT;
+    uint32_t table_index = (virt_addr >> PAGE_TABLE_SHIFT) & 0x3FFU;
+    uint32_t pde;
+
+    if (directory_index == PAGE_DIRECTORY_RECURSIVE_INDEX) {
+        return -1;
+    }
+
+    pde = directory[directory_index];
+    if ((pde & PAGE_PRESENT) == 0) {
+        uint32_t table_phys = pmm_alloc_frame();
+        uint32_t* table;
+        if (table_phys == 0) {
+            return -1;
+        }
+        directory[directory_index] =
+            table_phys | PAGE_PRESENT | PAGE_RW | PAGE_USER;
+        table = (uint32_t*)(uintptr_t)table_phys;
+        for (uint32_t i = 0; i < PAGE_TABLE_ENTRIES; i++) {
+            table[i] = 0;
+        }
+        table[table_index] =
+            (phys_addr & 0xFFFFF000U) | (flags & 0xFFFU) | PAGE_PRESENT;
+    } else {
+        uint32_t* table = (uint32_t*)(uintptr_t)(pde & 0xFFFFF000U);
+        table[table_index] =
+            (phys_addr & 0xFFFFF000U) | (flags & 0xFFFU) | PAGE_PRESENT;
+    }
+    return 0;
+}
+
+uint32_t paging_create_user_directory(uint32_t entry,
+                                      uint32_t user_stack,
+                                      size_t stack_size) {
+    uint32_t directory_phys = pmm_alloc_frame();
+    uint32_t* directory;
+    uint32_t end;
+
+    if (directory_phys == 0) {
+        return 0;
+    }
+
+    directory = (uint32_t*)(uintptr_t)directory_phys;
+    for (uint32_t i = 0; i < PAGE_DIRECTORY_ENTRIES; i++) {
+        directory[i] = 0;
+    }
+
+    for (uint32_t directory_index = 0;
+         directory_index < PAGE_DIRECTORY_RECURSIVE_INDEX;
+         directory_index++) {
+        uint32_t pde = page_directory[directory_index];
+        uint32_t table_phys;
+        uint32_t* source_table;
+        uint32_t* target_table;
+
+        if ((pde & PAGE_PRESENT) == 0) {
+            continue;
+        }
+
+        table_phys = pmm_alloc_frame();
+        if (table_phys == 0) {
+            paging_free_user_directory(directory_phys);
+            return 0;
+        }
+
+        source_table = get_page_table(directory_index, pde);
+        target_table = (uint32_t*)(uintptr_t)table_phys;
+        for (uint32_t table_index = 0;
+             table_index < PAGE_TABLE_ENTRIES; table_index++) {
+            uint32_t pte = source_table[table_index];
+            if ((pte & PAGE_PRESENT) != 0) {
+                target_table[table_index] =
+                    (pte & ~PAGE_USER) | (pte & 0xFFFU);
+            } else {
+                target_table[table_index] = 0;
+            }
+        }
+
+        directory[directory_index] =
+            table_phys | PAGE_PRESENT | PAGE_RW | PAGE_USER;
+    }
+
+    directory[PAGE_DIRECTORY_RECURSIVE_INDEX] =
+        directory_phys | PAGE_PRESENT | PAGE_RW;
+
+    {
+        uint32_t page = entry & ~(PAGE_SIZE - 1U);
+        if (paging_map_page_in_directory(directory, page,
+                                         page, PAGE_USER | PAGE_RW) != 0) {
+            paging_free_user_directory(directory_phys);
+            return 0;
+        }
+    }
+
+    {
+        uint32_t page = user_stack & ~(PAGE_SIZE - 1U);
+        end = user_stack + stack_size;
+        while (page < end) {
+            if (paging_map_page_in_directory(directory, page, page,
+                                             PAGE_USER | PAGE_RW) != 0) {
+                paging_free_user_directory(directory_phys);
+                return 0;
+            }
+            page += PAGE_SIZE;
+        }
+    }
+
+    return directory_phys;
+}
+
 uint32_t paging_get_directory(void) {
     uint32_t cr3;
     __asm__ volatile ("mov %%cr3, %0" : "=r"(cr3));
     return cr3 & 0xFFFFF000U;
+}
+
+void paging_free_user_directory(uint32_t directory) {
+    uint32_t* dir = (uint32_t*)(uintptr_t)directory;
+
+    if (directory == 0 ||
+        directory == (uint32_t)(uintptr_t)page_directory) {
+        return;
+    }
+
+    for (uint32_t i = 0; i < PAGE_DIRECTORY_RECURSIVE_INDEX; i++) {
+        uint32_t pde = dir[i];
+        if ((pde & PAGE_PRESENT) != 0) {
+            pmm_free_frame(pde & 0xFFFFF000U);
+        }
+    }
+    pmm_free_frame(directory);
+}
+
+void paging_switch_directory(uint32_t directory) {
+    __asm__ volatile ("mov %0, %%cr3"
+                      :
+                      : "r"(directory & 0xFFFFF000U)
+                      : "memory");
 }

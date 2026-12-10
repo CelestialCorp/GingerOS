@@ -53,13 +53,23 @@ static void reap_terminated(void) {
         task_t* task = &tasks[i];
 
         if (task != current_task && task->state == TASK_TERMINATED) {
-            kfree(task->stack_base);
+            if (task->page_directory != 0 &&
+                task->page_directory != paging_get_directory()) {
+                paging_free_user_directory(task->page_directory);
+            }
+            kfree(task->kernel_stack_base);
+            kfree(task->user_stack_base);
             task->id = 0;
             task->state = TASK_UNUSED;
             task->esp = 0;
             task->stack_base = NULL;
             task->stack_size = 0;
             task->page_directory = 0;
+            task->kernel_stack_base = NULL;
+            task->kernel_stack_size = 0;
+            task->kernel_stack_top = 0;
+            task->user_stack_base = NULL;
+            task->user_stack_size = 0;
             task->name = NULL;
             task->entry = NULL;
         }
@@ -70,7 +80,9 @@ static void reap_terminated(void) {
 
 static void idle_task(void) {
     for (;;) {
-        __asm__ volatile ("sti; hlt");
+        __asm__ volatile ("sti");
+        task_yield();
+        __asm__ volatile ("hlt");
     }
 }
 
@@ -107,6 +119,8 @@ static void schedule(void) {
     }
     next->state = TASK_RUNNING;
     current_task = next;
+    gdt_set_kernel_stack(next->kernel_stack_top);
+    paging_switch_directory(next->page_directory);
 
     context_switch(&previous->esp, next->esp);
     reap_terminated();
@@ -123,8 +137,14 @@ int task_init(void) {
         tasks[i].stack_base = NULL;
         tasks[i].stack_size = 0;
         tasks[i].page_directory = 0;
+        tasks[i].kernel_stack_base = NULL;
+        tasks[i].kernel_stack_size = 0;
+        tasks[i].kernel_stack_top = 0;
+        tasks[i].user_stack_base = NULL;
+        tasks[i].user_stack_size = 0;
         tasks[i].name = NULL;
         tasks[i].entry = NULL;
+        tasks[i].user_mode = 0;
     }
 
     __asm__ volatile ("mov %%esp, %0" : "=r"(esp));
@@ -132,8 +152,14 @@ int task_init(void) {
     tasks[0].state = TASK_RUNNING;
     tasks[0].esp = esp;
     tasks[0].page_directory = paging_get_directory();
+    tasks[0].kernel_stack_base = NULL;
+    tasks[0].kernel_stack_size = 0;
+    tasks[0].kernel_stack_top = esp;
+    tasks[0].user_stack_base = NULL;
+    tasks[0].user_stack_size = 0;
     tasks[0].name = "kernel_main";
     tasks[0].user_mode = 0;
+    gdt_set_kernel_stack(esp);
     current_task = &tasks[0];
     next_task_id = 1;
     need_resched = 0;
@@ -199,6 +225,11 @@ uint32_t task_create(void (*entry)(void), size_t stack_size,
     task->stack_base = stack;
     task->stack_size = stack_size;
     task->page_directory = current_task->page_directory;
+    task->kernel_stack_base = stack;
+    task->kernel_stack_size = stack_size;
+    task->kernel_stack_top = (uint32_t)stack_top;
+    task->user_stack_base = NULL;
+    task->user_stack_size = 0;
     task->name = name;
     task->entry = entry;
     task->user_mode = 0;
@@ -214,9 +245,11 @@ uint32_t task_create_user(void (*entry)(void), size_t stack_size,
     uint32_t created_id;
     task_t* task = NULL;
     uint32_t* stack;
+    uint32_t* user_stack;
     uintptr_t stack_top;
     uint32_t* initial_esp;
     uint32_t user_stack_top;
+    uint32_t user_directory;
 
     if (!scheduler_initialized || entry == NULL ||
         stack_size < DEFAULT_TASK_STACK_SIZE) {
@@ -236,38 +269,47 @@ uint32_t task_create_user(void (*entry)(void), size_t stack_size,
         return 0;
     }
 
-    /* Allocate two stacks: one for kernel mode (used during syscall/interrupt)
-       and one for user mode */
+    /* Allocate separate kernel and user stacks. */
     stack = kmalloc(stack_size);
     if (stack == NULL) {
         irq_restore(flags);
         return 0;
     }
 
-    /* User-mode stack (separate from kernel stack) */
-    {
-        uint32_t* user_stack = kmalloc(stack_size);
-        if (user_stack == NULL) {
-            kfree(stack);
-            irq_restore(flags);
-            return 0;
-        }
-        user_stack_top = ((uintptr_t)user_stack + stack_size) & ~(uintptr_t)0x0F;
+    user_stack = kmalloc(stack_size);
+    if (user_stack == NULL) {
+        kfree(stack);
+        irq_restore(flags);
+        return 0;
+    }
+    user_stack_top =
+        ((uintptr_t)user_stack + stack_size) & ~(uintptr_t)0x0F;
+
+    user_directory = paging_create_user_directory(
+        (uint32_t)(uintptr_t)entry,
+        (uint32_t)(uintptr_t)user_stack,
+        stack_size);
+    if (user_directory == 0) {
+        kfree(user_stack);
+        kfree(stack);
+        irq_restore(flags);
+        return 0;
     }
 
-    /* Kernel stack setup: top has iret frame for entering user mode */
+    /* Build context-switch and iret frames on the separate kernel stack. */
     stack_top = ((uintptr_t)stack + stack_size) & ~(uintptr_t)0x0F;
     initial_esp = (uint32_t*)stack_top;
-
-    /* iret frame: SS, ESP, EFLAGS, CS, EIP (pushed in reverse order for iret) */
-    *--initial_esp = (uint32_t)SEG_USER_CODE;      /* CS */
-    *--initial_esp = (uint32_t)(uintptr_t)entry;   /* EIP */
-    *--initial_esp = 0x202;                        /* EFLAGS (IF=1) */
-    *--initial_esp = user_stack_top;               /* ESP (user stack) */
-    *--initial_esp = (uint32_t)SEG_USER_DATA;      /* SS */
-
-    /* Return address for context_switch's ret -> task_trampoline */
+    *--initial_esp = (uint32_t)SEG_USER_DATA;
+    *--initial_esp = user_stack_top;
+    *--initial_esp = 0x202;
+    *--initial_esp = (uint32_t)SEG_USER_CODE;
+    *--initial_esp = (uint32_t)(uintptr_t)entry;
     *--initial_esp = (uint32_t)(uintptr_t)task_trampoline;
+    *--initial_esp = 0x202;
+    *--initial_esp = 0;
+    *--initial_esp = 0;
+    *--initial_esp = 0;
+    *--initial_esp = 0;
 
     task->id = next_task_id++;
     if (next_task_id == 0) {
@@ -277,7 +319,12 @@ uint32_t task_create_user(void (*entry)(void), size_t stack_size,
     task->esp = (uint32_t)(uintptr_t)initial_esp;
     task->stack_base = stack;
     task->stack_size = stack_size;
-    task->page_directory = current_task->page_directory;
+    task->page_directory = user_directory;
+    task->kernel_stack_base = stack;
+    task->kernel_stack_size = stack_size;
+    task->kernel_stack_top = (uint32_t)stack_top;
+    task->user_stack_base = user_stack;
+    task->user_stack_size = stack_size;
     task->name = name;
     task->entry = entry;
     task->user_mode = 1;
@@ -320,7 +367,6 @@ void task_timer_tick(void) {
     }
 
     need_resched = 1;
-    schedule();
 }
 
 void task_exit(void) {
@@ -347,19 +393,12 @@ void task_start_current(void) {
     }
 }
 
-void task_trampoline_dispatch(void) {
+int task_trampoline_dispatch(void) {
     if (current_task != NULL && current_task->user_mode) {
-        /* ESP already points to the iret frame (EIP, CS, EFLAGS, ESP, SS)
-           set up by task_create_user. Enter user mode via iret. */
-        __asm__ volatile (
-            "iret"
-            :
-            :
-            : "memory"
-        );
-    } else {
-        task_start_current();
+        return 1;
     }
+    task_start_current();
+    return 0;
 }
 
 int task_is_user_mode(void) {
