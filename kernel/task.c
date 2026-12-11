@@ -15,6 +15,8 @@ static task_t tasks[MAX_TASKS];
 static task_t* current_task;
 static uint32_t next_task_id = 1;
 static volatile uint32_t need_resched;
+static volatile uint32_t timer_resched_pending;
+static task_scheduler_stats_t scheduler_stats;
 static int scheduler_initialized;
 static volatile uint32_t user_reaped_count;
 static volatile uint32_t user_exception_counts[32];
@@ -107,10 +109,18 @@ static void idle_task(void) {
     }
 }
 
-static void schedule(void) {
+enum schedule_source {
+    SCHEDULE_INTERNAL,
+    SCHEDULE_VOLUNTARY,
+    SCHEDULE_INTERRUPT
+};
+
+static void schedule(enum schedule_source source) {
     uint32_t flags;
     task_t* previous;
     task_t* next;
+    int timer_requested;
+    int previous_was_running;
 
     if (!scheduler_initialized || current_task == NULL) {
         return;
@@ -122,7 +132,10 @@ static void schedule(void) {
         return;
     }
     need_resched = 0;
+    timer_requested = timer_resched_pending != 0;
+    timer_resched_pending = 0;
     previous = current_task;
+    previous_was_running = previous->state == TASK_RUNNING;
     next = find_next_ready();
     if (next == NULL) {
         if (previous->state != TASK_RUNNING) {
@@ -140,6 +153,12 @@ static void schedule(void) {
     }
     next->state = TASK_RUNNING;
     current_task = next;
+    scheduler_stats.context_switches++;
+    if (timer_requested && previous_was_running) {
+        scheduler_stats.timer_preemptions++;
+    } else if (source == SCHEDULE_VOLUNTARY) {
+        scheduler_stats.voluntary_switches++;
+    }
     gdt_set_kernel_stack(next->kernel_stack_top);
     paging_switch_directory(next->page_directory);
 
@@ -191,6 +210,10 @@ int task_init(void) {
     current_task = &tasks[0];
     next_task_id = 1;
     need_resched = 0;
+    timer_resched_pending = 0;
+    scheduler_stats.context_switches = 0;
+    scheduler_stats.timer_preemptions = 0;
+    scheduler_stats.voluntary_switches = 0;
     scheduler_initialized = 1;
 
     if (task_create(idle_task, DEFAULT_TASK_STACK_SIZE, "idle") == 0) {
@@ -475,9 +498,21 @@ size_t task_snapshot(task_t* tasks_out, size_t capacity) {
     return count;
 }
 
+void task_scheduler_stats(task_scheduler_stats_t* stats) {
+    uint32_t flags;
+
+    if (stats == NULL) {
+        return;
+    }
+
+    flags = irq_save_disable();
+    *stats = scheduler_stats;
+    irq_restore(flags);
+}
+
 void task_yield(void) {
     need_resched = 1;
-    schedule();
+    schedule(SCHEDULE_VOLUNTARY);
 }
 
 void task_timer_tick(void) {
@@ -486,10 +521,11 @@ void task_timer_tick(void) {
     }
 
     need_resched = 1;
+    timer_resched_pending = 1;
 }
 
 void task_schedule_from_interrupt(void) {
-    schedule();
+    schedule(SCHEDULE_INTERRUPT);
 }
 
 void task_start_scheduler(void) {
@@ -498,7 +534,7 @@ void task_start_scheduler(void) {
         current_task->state = TASK_BLOCKED;
     }
     need_resched = 1;
-    schedule();
+    schedule(SCHEDULE_INTERNAL);
     for (;;) {
         __asm__ volatile ("sti; hlt");
     }
@@ -511,7 +547,7 @@ void task_exit(void) {
         current_task->state = TASK_TERMINATED;
     }
     need_resched = 1;
-    schedule();
+    schedule(SCHEDULE_INTERNAL);
 
     irq_restore(flags);
     for (;;) {

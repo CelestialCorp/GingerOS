@@ -7,7 +7,7 @@ disk=${3:-build/disk.img}
 log=${4:-build/test-results.log}
 
 status=0
-timeout 30s "$qemu" -m 128M -kernel "$kernel" -append ring3-selftest \
+timeout 60s "$qemu" -m 128M -kernel "$kernel" -append ring3-selftest \
     -drive "file=$disk,format=raw,if=ide,index=0,media=disk" \
     -display none -serial stdio -no-reboot -no-shutdown \
     -device isa-debug-exit,iobase=0xf4,iosize=0x04 >"$log" 2>&1 || status=$?
@@ -26,6 +26,12 @@ for marker in \
     "[HEAP] kmalloc/kzalloc/kfree test OK" \
     "[TEST] Ring 3 user tasks created" \
     "[RING3] write/ticks/yield/validation OK" \
+    "[PIT] Timer interrupts verified" \
+    "[SCHED] Preemption without yield verified" \
+    "[SCHED] Task A progress verified" \
+    "[SCHED] Task B progress verified" \
+    "[SCHED] Context preservation verified" \
+    "[SCHED] Stress test passed" \
     "[PAGING] user/kernel and code/stack permissions OK" \
     "[PAGING] kernel supervisor fault trapped" \
     "[PAGING] user code write denied" \

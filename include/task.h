@@ -34,12 +34,19 @@ typedef struct task {
     int user_mode;
 } task_t;
 
+typedef struct {
+    uint32_t context_switches;
+    uint32_t timer_preemptions;
+    uint32_t voluntary_switches;
+} task_scheduler_stats_t;
+
 int task_init(void);
 uint32_t task_create(void (*entry)(void), size_t stack_size,
                      const char* name);
 uint32_t task_create_user(const uint8_t* code, size_t code_size,
                           size_t stack_size, const char* name);
 size_t task_snapshot(task_t* tasks_out, size_t capacity);
+void task_scheduler_stats(task_scheduler_stats_t* stats);
 uint32_t task_current_id(void);
 void task_yield(void);
 void task_timer_tick(void);

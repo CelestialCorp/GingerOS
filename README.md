@@ -102,7 +102,7 @@ File principali: [kernel/pic.c](kernel/pic.c), [kernel/irq.c](kernel/irq.c), [dr
 
 ### 6. Multitasking e scheduler
 
-Il kernel dispone di multitasking sperimentale: thread kernel, scheduler round-robin, preemption tramite PIT differita all'epilogo IRQ, yield, context switch Assembly e stack kernel separati. Un task Ring 3 reale viene avviato tramite \`iret\` e usa il TSS per rientrare nel kernel durante syscall ed eccezioni. Il supporto resta limitato: non è presente un loader ELF né NX per lo stack su paging i386 non-PAE.
+Il kernel dispone di multitasking sperimentale: thread kernel, scheduler round-robin, preemption PIT e yield. Il percorso timer è IRQ0 → stub \`irq_common\` (salvataggio dei registri) → handler PIT (tick e richiesta di rischedulazione) → scheduler all'epilogo IRQ → context switch Assembly (salvataggio ESP e registri callee-saved) → ripresa dello stack interrotto e \`iret\`. A ogni cambio vengono aggiornati lo stack kernel nel TSS e il page directory; le mappature kernel condivise consentono di completare il ritorno dall'interrupt. I contatori dello scheduler distinguono i cambi di contesto complessivi, le preemption causate dal timer e gli switch volontari. Un task Ring 3 reale viene avviato tramite \`iret\` e usa il TSS per rientrare nel kernel durante syscall ed eccezioni. Il supporto resta limitato: non è presente un loader ELF né NX per lo stack su paging i386 non-PAE.
 
 File principali: [kernel/task.c](kernel/task.c), [kernel/switch.s](kernel/switch.s), [include/task.h](include/task.h).
 
@@ -170,8 +170,8 @@ La tabella distingue il codice presente dalle funzionalità ancora da completare
 | PMM | Implementato |
 | Paging | Implementato; permessi kernel/user verificati su QEMU |
 | Kernel Heap | Implementato |
-| Multitasking kernel | Implementato |
-| Context switch | Implementato |
+| Multitasking kernel | Round-robin e preemption PIT verificati su QEMU |
+| Context switch | EBX e guardie dello stack verificati su QEMU |
 | System call | Implementate; percorso Ring 3 verificato su QEMU |
 | ATA PIO | Implementato per il dispositivo previsto |
 | VFS | Implementato |
@@ -393,9 +393,16 @@ make test
 make test-qemu
 \`\`\`
 
-Il target avvia un kernel con \`ring3-selftest\` e usa \`isa-debug-exit\`: richiede exit status QEMU \`33\`, tutti i marcatori seriali previsti e nessun marcatore di panic/fallimento. Il test crea task Ring 3 che eseguono syscall reali; include lettura di un indirizzo kernel non mappato user, scrittura sul codice read-only e I/O port negato, oltre a verifica di yield, exit e recupero dei frame fisici. Il log viene scritto in \`build/test-results.log\`.
+Il target avvia un kernel con \`ring3-selftest\`, timeout QEMU di 60 secondi e \`isa-debug-exit\`: richiede exit status \`33\`, tutti i marcatori seriali previsti e nessun marcatore di panic/fallimento. Oltre ai test Ring 3 (syscall, protezioni, yield, exit e recupero dei frame), include:
 
-Questa suite non sostituisce test separati di preemption timer, persistenza FAT16 o stress del lifecycle.
+- Due task kernel che incrementano contatori e attendono ciascuno un nuovo tick del PIT senza chiamare \`yield()\`. Il test richiede tick, progressi di entrambi e almeno uno switch effettivo causato dal timer.
+- Un probe che mantiene un valore in EBX fino al tick successivo, più guardie sullo stack locale, per verificare la ripresa del contesto interrotto.
+- Contatori di switch complessivi, preemption timer e switch volontari, riportati nel log seriale.
+- Tre cicli di quattro worker che terminano; ogni ciclo attende il reaping e controlla che l'heap recuperi le allocazioni, che gli slot possano essere riutilizzati, che il task idle resti pronto o in esecuzione e che i frame PMM non continuino a diminuire dopo il primo eventuale ampliamento dell'heap.
+
+Il kernel emette i marker di successo solo dopo queste verifiche. \`make test\` e \`make test-qemu\` sono stati eseguiti con esito positivo tre volte in questa verifica; il log dell'ultima esecuzione è \`build/test-results.log\`. Restano distinti e non coperti da questa suite i test di persistenza FAT16 e ulteriori casi limite di paging e lifecycle.
+
+Lo scheduler mantiene il task idle come fallback quando non ci sono task applicativi pronti. La suite verifica che resti disponibile durante il reaping dei worker, ma non forza uno stato artificiale in cui anche il task idle sia assente o bloccato.
 
 ### Debugging con GDB
 
@@ -545,9 +552,9 @@ Il percorso `SYS_WRITE` valida intervallo completo, overflow, limite user/kernel
 
 #### 8.5 Test automatici — Priorità alta
 
-- **Implementato:** \`make test\` e \`make test-qemu\` verificano exit status QEMU, marcatori funzionali Ring 3 e assenza di errori/panic.
-- **Verificato:** PMM alloc/free, heap, syscall, protezione paging, TSS I/O, yield, exit e reclamazione dei frame.
-- Da aggiungere: test isolati di preemption timer, paging edge cases e persistenza FAT16.
+- **Implementato:** \`make test\` e \`make test-qemu\` verificano exit status QEMU, timeout, marcatori funzionali Ring 3 e PIT e assenza di errori/panic.
+- **Verificato:** PMM alloc/free, heap, syscall, protezione paging, TSS I/O, yield, exit, preemption PIT senza yield, preservazione di EBX/stack, terminazione/reaping/riuso di worker e stabilità del contatore heap/PMM.
+- Da ampliare: paging edge cases, lifecycle più esteso e persistenza FAT16.
 
 #### 8.6 Diagnostica — Priorità media
 
@@ -641,6 +648,7 @@ Questa sezione rappresenta la cronologia operativa del progetto. **Ogni AI Agent
 | Data | Ora | Agente | Processo | Esito | Note |
 |---|---|---|---|---|---|
 | 2026-12-10 | 20:51 | ChatGPT | Revisione finale della documentazione Ring 3 | Completato | Allineati tabella componenti e Fase 5 alla verifica QEMU pubblicata; restano esplicitate le limitazioni e i test ancora necessari. |
+| 2026-12-11 | 17:11 | Copilot SDK (AI assistant) | Verifica preemption PIT e stress scheduler | Completato su QEMU | Aggiunte metriche scheduler e test senza \`yield()\` con controllo tick, progressi, EBX/stack e tre cicli di worker con reaping e riuso. \`make all\`, \`make image\`, \`make bios-iso\`, \`make test\` e \`make test-qemu\` verificati; i target QEMU hanno superato tre esecuzioni. Il task idle è controllato come fallback pronto/in esecuzione; non viene simulata l'assenza del task idle stesso. |
 | 2026-12-10 | 20:40 | ChatGPT | Ristrutturazione e aggiornamento README | Completato | Documentazione riorganizzata e aggiornata sulla base dell'ispezione del repository e del confronto con la roadmap. |
 | 2026-12-10 | 19:49 | Copilot SDK (AI assistant) | Analisi e prima correzione infrastruttura Ring 3 | Parziale | Modificati GDT/TSS, frame task utente, pagine utente, syscall permission checks e scheduler timer. Build `make clean all` verificata. `make test` eseguito su QEMU ma non superato: mancavano i marcatori positivi della suite e il task Ring 3 end-to-end non è stato dichiarato completo. |
 | 2026-12-10 | 20:35 | Copilot SDK (AI assistant) | Isolamento Ring 3 e test end-to-end QEMU | Completato per il percorso sperimentale | Direct map kernel separata dall'heap, tabelle kernel condivise supervisor, frame utente dedicati, TSS/I/O, syscall e teardown verificati. `make clean all`, `make image`, `make bios-iso`, `make test` e `make test-qemu` superati; log seriale con exit status QEMU 33. Restano loader generale, NX, preemption test dedicato, edge case cross-page e consolidamento panic. |
@@ -695,11 +703,11 @@ I controlli verificano intervallo completo, overflow, limite user/kernel e pagin
 
 File coinvolti: \`Makefile\`, \`tools/run-tests.sh\`, \`build/test-results.log\`.
 
-**Stato: migliorato e verificato per il self-test Ring 3.**
+**Stato: verificato per i test Ring 3, preemption PIT e stress del lifecycle.**
 
-Lo script controlla l'exit status di QEMU, i marcatori funzionali e l'assenza di panic/fallimenti; il kernel emette i marcatori finali soltanto dopo le asserzioni e il controllo della reclamazione dei frame. Il log aggiornato è \`build/test-results.log\`.
+Lo script controlla l'exit status di QEMU, il timeout, i marcatori funzionali e l'assenza di panic/fallimenti; il kernel emette il marker finale soltanto dopo le asserzioni Ring 3 e PIT e il controllo della reclamazione delle risorse. Il log aggiornato è \`build/test-results.log\`.
 
-Restano da aggiungere test funzionali separati per preemption timer, test paging più ampi e persistenza FAT16.
+Restano da ampliare i test paging e lifecycle e verificare la persistenza FAT16.
 
 ### 4. Gestione delle routine panic
 

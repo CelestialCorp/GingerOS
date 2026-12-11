@@ -184,6 +184,214 @@ extern const uint8_t ring3_io_fault_test_end[];
 
 static uint32_t ring3_expected_free_frames;
 
+static volatile uint32_t pit_test_a_counter;
+static volatile uint32_t pit_test_b_counter;
+static volatile uint32_t pit_test_context_failures;
+static volatile uint32_t pit_test_a_started;
+static volatile uint32_t pit_test_b_started;
+static volatile uint32_t pit_test_complete;
+static volatile uint32_t pit_preemption_ok;
+static volatile uint32_t ring3_validation_complete;
+static volatile uint32_t ring3_validation_ok;
+static volatile uint32_t pit_stress_completed;
+static volatile uint32_t pit_stress_ok;
+static const char pit_stress_task_name[] = "stress-worker";
+
+static __attribute__((noinline)) int pit_context_probe(uint32_t seed) {
+    register uint32_t register_guard __asm__("ebx") = seed;
+    uint32_t ticks_before = pit_get_ticks();
+
+    while (pit_get_ticks() == ticks_before) {
+        __asm__ volatile ("" : "+r"(register_guard));
+    }
+
+    return register_guard == seed;
+}
+
+static void pit_test_a(void) {
+    volatile uint32_t stack_guard = 0x13579BDFU;
+    pit_test_a_started = 1;
+
+    for (;;) {
+        if (stack_guard != 0x13579BDFU ||
+            !pit_context_probe(0xA5A55A5AU)) {
+            pit_test_context_failures++;
+        }
+        pit_test_a_counter++;
+    }
+}
+
+static void pit_test_b(void) {
+    volatile uint32_t stack_guard = 0x2468ACE0U;
+    pit_test_b_started = 1;
+
+    for (;;) {
+        if (stack_guard != 0x2468ACE0U ||
+            !pit_context_probe(0x5A5AA5A5U)) {
+            pit_test_context_failures++;
+        }
+        pit_test_b_counter++;
+    }
+}
+
+static int pit_stress_state_valid(void);
+static void pit_stress_worker(void);
+
+static void pit_preemption_monitor(void) {
+    uint32_t a_start;
+    uint32_t b_start;
+    uint32_t ticks_start;
+    task_scheduler_stats_t stats_before;
+    task_scheduler_stats_t stats_after;
+    int test_ok;
+
+    while (!pit_test_a_started || !pit_test_b_started) {
+        task_yield();
+    }
+
+    a_start = pit_test_a_counter;
+    b_start = pit_test_b_counter;
+    ticks_start = pit_get_ticks();
+    task_scheduler_stats(&stats_before);
+
+    while ((uint32_t)(pit_get_ticks() - ticks_start) < 5U) {
+    }
+
+    task_scheduler_stats(&stats_after);
+    test_ok = pit_test_a_counter > a_start &&
+              pit_test_b_counter > b_start &&
+              (uint32_t)(pit_get_ticks() - ticks_start) >= 5U &&
+              stats_after.context_switches > stats_before.context_switches &&
+              stats_after.timer_preemptions >
+                  stats_before.timer_preemptions &&
+              pit_test_context_failures == 0;
+
+    if (test_ok) {
+        serial_write("[PIT] Timer interrupts verified\n");
+        serial_write("[SCHED] Preemption without yield verified\n");
+        serial_write("[SCHED] Task A progress verified\n");
+        serial_write("[SCHED] Task B progress verified\n");
+        serial_write("[SCHED] Context preservation verified\n");
+        serial_write("[SCHED] context switches=");
+        serial_write_hex(stats_after.context_switches -
+                         stats_before.context_switches);
+        serial_write(" timer preemptions=");
+        serial_write_hex(stats_after.timer_preemptions -
+                         stats_before.timer_preemptions);
+        serial_write(" voluntary switches=");
+        serial_write_hex(stats_after.voluntary_switches -
+                         stats_before.voluntary_switches);
+        serial_write("\n");
+        pit_preemption_ok = 1;
+    } else {
+        serial_write("[TEST] PIT preemption FAILED ticks=");
+        serial_write_hex((uint32_t)(pit_get_ticks() - ticks_start));
+        serial_write(" A=");
+        serial_write_hex(pit_test_a_counter - a_start);
+        serial_write(" B=");
+        serial_write_hex(pit_test_b_counter - b_start);
+        serial_write(" switches=");
+        serial_write_hex(stats_after.context_switches -
+                         stats_before.context_switches);
+        serial_write(" timer=");
+        serial_write_hex(stats_after.timer_preemptions -
+                         stats_before.timer_preemptions);
+        serial_write(" context failures=");
+        serial_write_hex(pit_test_context_failures);
+        serial_write("\n");
+    }
+
+    while (!ring3_validation_complete) {
+        task_yield();
+    }
+
+    if (ring3_validation_ok) {
+        size_t allocated_before;
+        size_t free_before;
+        size_t allocated_after;
+        size_t free_after;
+        uint32_t stress_expected = 0;
+        uint32_t free_frames_after_first_round = 0;
+        int stress_ok = heap_get_stats(&allocated_before, &free_before) == 0;
+
+        for (uint32_t round = 0; round < 3U && stress_ok; round++) {
+            uint32_t round_expected = stress_expected + 4U;
+
+            for (uint32_t i = 0; i < 4U; i++) {
+                if (task_create(pit_stress_worker, 4096,
+                                pit_stress_task_name) == 0) {
+                    stress_ok = 0;
+                    break;
+                }
+            }
+
+            while (stress_ok &&
+                   (pit_stress_completed < round_expected ||
+                    !pit_stress_state_valid())) {
+                task_yield();
+            }
+            stress_expected = round_expected;
+
+            if (stress_ok &&
+                (heap_get_stats(&allocated_after, &free_after) != 0 ||
+                 allocated_after != allocated_before ||
+                 free_after < free_before)) {
+                stress_ok = 0;
+            }
+
+            if (round == 0 && stress_ok) {
+                free_frames_after_first_round = pmm_get_free_frames();
+            } else if (stress_ok &&
+                       pmm_get_free_frames() != free_frames_after_first_round) {
+                stress_ok = 0;
+            }
+        }
+
+        if (stress_ok && stress_expected == 12U &&
+            pit_stress_state_valid()) {
+            serial_write("[SCHED] Stress test passed\n");
+            pit_stress_ok = 1;
+        } else {
+            serial_write("[TEST] Scheduler stress test FAILED workers=");
+            serial_write_hex(pit_stress_completed);
+            serial_write("\n");
+        }
+    }
+
+    pit_test_complete = 1;
+    task_exit();
+}
+
+static int pit_stress_state_valid(void) {
+    task_t snapshot[MAX_TASKS];
+    size_t count = task_snapshot(snapshot, MAX_TASKS);
+    int idle_ready = 0;
+
+    for (size_t i = 0; i < count; i++) {
+        if (snapshot[i].name == pit_stress_task_name) {
+            return 0;
+        }
+        if (snapshot[i].name != NULL &&
+            snapshot[i].name[0] == 'i' &&
+            snapshot[i].name[1] == 'd' &&
+            snapshot[i].name[2] == 'l' &&
+            snapshot[i].name[3] == 'e' &&
+            snapshot[i].name[4] == '\0' &&
+            (snapshot[i].state == TASK_READY ||
+             snapshot[i].state == TASK_RUNNING)) {
+            idle_ready = 1;
+        }
+    }
+    return idle_ready;
+}
+
+static void pit_stress_worker(void) {
+    for (volatile uint32_t i = 0; i < 100000U; i++) {
+    }
+    pit_stress_completed++;
+    syscall_exit();
+}
+
 static int has_selftest_argument(uint32_t mb_info_addr) {
     const multiboot_info_t* info =
         (const multiboot_info_t*)(uintptr_t)mb_info_addr;
@@ -248,8 +456,7 @@ static void ring3_test_monitor(void) {
         serial_write("[SCHED] Ring 3 yield return verified\n");
         serial_write("[TASK] Ring 3 exit and resource teardown OK\n");
         serial_write("[PMM] Ring 3 frame reclamation OK\n");
-        serial_write("[TEST] ALL PASS\n");
-        outb(0xF4, 0x10);
+        ring3_validation_ok = 1;
     } else {
         serial_write("[TEST] expected free frames=");
         serial_write_hex(ring3_expected_free_frames);
@@ -263,6 +470,18 @@ static void ring3_test_monitor(void) {
         serial_write_hex(task_user_exception_count(13));
         serial_write("\n");
         serial_write("[TEST] Ring 3 validation FAILED\n");
+    }
+
+    ring3_validation_complete = 1;
+    while (!pit_test_complete) {
+        task_yield();
+    }
+
+    if (ring3_validation_ok && pit_preemption_ok && pit_stress_ok) {
+        serial_write("[TEST] ALL PASS\n");
+        outb(0xF4, 0x10);
+    } else {
+        serial_write("[TEST] SCHEDULER OR RING3 VALIDATION FAILED\n");
         outb(0xF4, 0x11);
     }
 
@@ -396,7 +615,10 @@ void kernel_main(uint32_t magic, uint32_t mb_info_addr) {
                 (size_t)(ring3_io_fault_test_end -
                          ring3_io_fault_test_start),
                 PAGE_SIZE, "ring3-io-fault") == 0 ||
-            task_create(ring3_test_monitor, 4096, "ring3-test-monitor") == 0) {
+            task_create(ring3_test_monitor, 4096, "ring3-test-monitor") == 0 ||
+            task_create(pit_test_a, 4096, "pit-test-a") == 0 ||
+            task_create(pit_test_b, 4096, "pit-test-b") == 0 ||
+            task_create(pit_preemption_monitor, 4096, "pit-monitor") == 0) {
             log_msg("[TASK] Creazione dei test Ring 3 fallita\n", 0x0C);
             halt_kernel();
         }
