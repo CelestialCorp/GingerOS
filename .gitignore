@@ -1,0 +1,18 @@
+# Generated kernel, disk image, ISO, and test output
+/build/
+*.o
+*.elf
+*.iso
+*.img
+
+# Temporary files and tool caches
+*.tmp
+*.swp
+*.swo
+*~
+.DS_Store
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.cache/

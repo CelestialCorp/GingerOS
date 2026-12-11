@@ -264,7 +264,7 @@ GingerOS/
 └── README.md
 \`\`\`
 
-La directory `build/` contiene artefatti generati dalla compilazione e dai test; non è codice sorgente. **Nello stato attuale del repository alcuni di questi artefatti risultano ancora tracciati da Git** (file `.o`, kernel ELF, ISO e contenuto di `iso-root`). La loro rimozione e l'introduzione di regole `.gitignore` vanno gestite in una modifica separata, verificando prima che nessun flusso di lavoro dipenda da tali file.
+La directory `build/` contiene esclusivamente output generati dalla compilazione e dai test; non è codice sorgente ed è esclusa dal versionamento tramite `.gitignore`. I target Makefile la ricreano quando necessario, quindi una clonazione pulita non dipende da artefatti preesistenti.
 
 ## 2.5 File di riferimento
 
@@ -759,9 +759,9 @@ Il parsing degli argomenti è basilare, il supporto ai nomi con spazi è limitat
 
 **Gravità: BASSA**
 
-Alcuni file storici e configurazioni richiedono una verifica periodica. Gli artefatti generati presenti in \`build/\` devono essere distinti dai sorgenti.
+Alcuni file storici e configurazioni richiedono una verifica periodica. Gli artefatti generati sono mantenuti fuori dal versionamento e distinti dai sorgenti.
 
-**Proposta:** verificare i file non utilizzati prima di rimuoverli, valutare regole \`.gitignore\` per gli artefatti e mantenere coerente la struttura.
+**Proposta:** verificare i file non utilizzati prima di rimuoverli e mantenere coerente la struttura.
 
 ### 9. Supporto BIOS/UEFI
 
