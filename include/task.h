@@ -41,6 +41,11 @@ typedef struct {
     uint32_t voluntary_switches;
 } task_scheduler_stats_t;
 
+typedef struct {
+    uint32_t timer_preemptions;
+    int exited;
+} task_user_timer_stats_t;
+
 int task_init(void);
 uint32_t task_create(void (*entry)(void), size_t stack_size,
                      const char* name);
@@ -48,6 +53,10 @@ uint32_t task_create_user(const uint8_t* code, size_t code_size,
                           size_t stack_size, const char* name);
 size_t task_snapshot(task_t* tasks_out, size_t capacity);
 void task_scheduler_stats(task_scheduler_stats_t* stats);
+int task_watch_user_timer_stats(uint32_t task_id);
+int task_get_user_timer_stats(uint32_t task_id,
+                              task_user_timer_stats_t* stats);
+void task_unwatch_user_timer_stats(uint32_t task_id);
 uint32_t task_current_id(void);
 void task_yield(void);
 void task_timer_tick(void);

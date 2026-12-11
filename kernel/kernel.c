@@ -21,6 +21,8 @@
 #include <stdint.h>
 
 #define RING3_SELFTEST_TASK_COUNT 6U
+#define RING3_PIT_TASK_A_INDEX 4U
+#define RING3_PIT_TASK_B_INDEX 5U
 #define RING3_SELFTEST_USER_DATA_FRAMES_PER_TASK 2U
 #define RING3_SELFTEST_ADDRESS_SPACE_FRAMES_PER_TASK 3U
 #define RING3_SELFTEST_FRAMES_PER_TASK \
@@ -188,6 +190,7 @@ extern const uint8_t ring3_pit_preempt_b_end[];
 
 static uint32_t ring3_expected_free_frames;
 static uint32_t ring3_user_preemptions_before;
+static uint32_t ring3_user_task_ids[RING3_SELFTEST_TASK_COUNT];
 
 static volatile uint32_t pit_test_a_counter;
 static volatile uint32_t pit_test_b_counter;
@@ -444,10 +447,29 @@ static int has_selftest_argument(uint32_t mb_info_addr) {
 
 static void ring3_test_monitor(void) {
     task_scheduler_stats_t stats;
+    task_user_timer_stats_t user_task_stats[RING3_SELFTEST_TASK_COUNT] = {0};
     uint32_t user_timer_preemptions;
+    uint64_t tracked_preemptions;
+    int task_stats_available;
+    int user_tasks_exited = 1;
 
     while (task_user_reaped_count() < RING3_SELFTEST_TASK_COUNT) {
         task_yield();
+    }
+
+    task_stats_available = 1;
+    tracked_preemptions = 0;
+    for (size_t i = 0; i < RING3_SELFTEST_TASK_COUNT; i++) {
+        if (task_get_user_timer_stats(ring3_user_task_ids[i],
+                                      &user_task_stats[i]) != 0) {
+            task_stats_available = 0;
+            user_tasks_exited = 0;
+        } else {
+            tracked_preemptions += user_task_stats[i].timer_preemptions;
+            if (!user_task_stats[i].exited) {
+                user_tasks_exited = 0;
+            }
+        }
     }
 
     task_scheduler_stats(&stats);
@@ -455,7 +477,11 @@ static void ring3_test_monitor(void) {
         stats.user_timer_preemptions - ring3_user_preemptions_before;
     if (task_user_reaped_count() == RING3_SELFTEST_TASK_COUNT &&
         pmm_get_free_frames() == ring3_expected_free_frames &&
-        user_timer_preemptions >= 2U &&
+        task_stats_available &&
+        user_task_stats[RING3_PIT_TASK_A_INDEX].timer_preemptions >= 1U &&
+        user_task_stats[RING3_PIT_TASK_B_INDEX].timer_preemptions >= 1U &&
+        user_tasks_exited &&
+        tracked_preemptions == user_timer_preemptions &&
         task_user_exception_count(14) == 2U &&
         task_user_exception_count(13) == 1U &&
         task_user_kernel_fault_count() == 1U &&
@@ -466,7 +492,15 @@ static void ring3_test_monitor(void) {
         serial_write("[PAGING] user code write denied\n");
         serial_write("[TSS] Ring 3 port I/O denied\n");
         serial_write("[SCHED] Ring 3 yield return verified\n");
-        serial_write("[SCHED] Ring 3 PIT preemption verified; user timer switches=");
+        serial_write("[RING3-SCHED] Task A timer preemptions verified: ");
+        serial_write_hex(
+            user_task_stats[RING3_PIT_TASK_A_INDEX].timer_preemptions);
+        serial_write("\n");
+        serial_write("[RING3-SCHED] Task B timer preemptions verified: ");
+        serial_write_hex(
+            user_task_stats[RING3_PIT_TASK_B_INDEX].timer_preemptions);
+        serial_write("\n");
+        serial_write("[SCHED] Ring 3 PIT preemption verified; total user timer preemptions=");
         serial_write_hex(user_timer_preemptions);
         serial_write("\n");
         serial_write("[TASK] Ring 3 exit and resource teardown OK\n");
@@ -483,12 +517,29 @@ static void ring3_test_monitor(void) {
         serial_write_hex(task_user_exception_count(14));
         serial_write(" gp=");
         serial_write_hex(task_user_exception_count(13));
-        serial_write(" user timer switches=");
+        serial_write(" task A preemptions=");
+        serial_write_hex(
+            user_task_stats[RING3_PIT_TASK_A_INDEX].timer_preemptions);
+        serial_write(" exited=");
+        serial_write_hex(
+            (uint32_t)user_task_stats[RING3_PIT_TASK_A_INDEX].exited);
+        serial_write(" task B preemptions=");
+        serial_write_hex(
+            user_task_stats[RING3_PIT_TASK_B_INDEX].timer_preemptions);
+        serial_write(" exited=");
+        serial_write_hex(
+            (uint32_t)user_task_stats[RING3_PIT_TASK_B_INDEX].exited);
+        serial_write(" user timer total=");
         serial_write_hex(user_timer_preemptions);
+        serial_write(" tracked total=");
+        serial_write_hex((uint32_t)tracked_preemptions);
         serial_write("\n");
         serial_write("[TEST] Ring 3 validation FAILED\n");
     }
 
+    for (size_t i = 0; i < RING3_SELFTEST_TASK_COUNT; i++) {
+        task_unwatch_user_timer_stats(ring3_user_task_ids[i]);
+    }
     ring3_validation_complete = 1;
     while (!pit_test_complete) {
         task_yield();
@@ -612,37 +663,49 @@ void kernel_main(uint32_t magic, uint32_t mb_info_addr) {
     }
 
     if (selftest_mode) {
-        if (task_create_user(
-                ring3_syscall_test_start,
-                (size_t)(ring3_syscall_test_end -
-                         ring3_syscall_test_start),
-                PAGE_SIZE, "ring3-syscall") == 0 ||
-            task_create_user(
-                ring3_memory_fault_test_start,
-                (size_t)(ring3_memory_fault_test_end -
-                         ring3_memory_fault_test_start),
-                PAGE_SIZE, "ring3-memory-fault") == 0 ||
-            task_create_user(
-                ring3_code_write_fault_test_start,
-                (size_t)(ring3_code_write_fault_test_end -
+        ring3_user_task_ids[0] = task_create_user(
+            ring3_syscall_test_start,
+            (size_t)(ring3_syscall_test_end - ring3_syscall_test_start),
+            PAGE_SIZE, "ring3-syscall");
+        ring3_user_task_ids[1] = task_create_user(
+            ring3_memory_fault_test_start,
+            (size_t)(ring3_memory_fault_test_end -
+                     ring3_memory_fault_test_start),
+            PAGE_SIZE, "ring3-memory-fault");
+        ring3_user_task_ids[2] = task_create_user(
+            ring3_code_write_fault_test_start,
+            (size_t)(ring3_code_write_fault_test_end -
                      ring3_code_write_fault_test_start),
-                PAGE_SIZE, "ring3-code-write-fault") == 0 ||
-            task_create_user(
-                ring3_io_fault_test_start,
-                (size_t)(ring3_io_fault_test_end -
-                         ring3_io_fault_test_start),
-                PAGE_SIZE, "ring3-io-fault") == 0 ||
-            task_create_user(
-                ring3_pit_preempt_a_start,
-                (size_t)(ring3_pit_preempt_a_end -
-                         ring3_pit_preempt_a_start),
-                PAGE_SIZE, "ring3-pit-preempt-a") == 0 ||
-            task_create_user(
-                ring3_pit_preempt_b_start,
-                (size_t)(ring3_pit_preempt_b_end -
-                         ring3_pit_preempt_b_start),
-                PAGE_SIZE, "ring3-pit-preempt-b") == 0 ||
-            task_create(ring3_test_monitor, 4096, "ring3-test-monitor") == 0 ||
+            PAGE_SIZE, "ring3-code-write-fault");
+        ring3_user_task_ids[3] = task_create_user(
+            ring3_io_fault_test_start,
+            (size_t)(ring3_io_fault_test_end - ring3_io_fault_test_start),
+            PAGE_SIZE, "ring3-io-fault");
+        ring3_user_task_ids[RING3_PIT_TASK_A_INDEX] = task_create_user(
+            ring3_pit_preempt_a_start,
+            (size_t)(ring3_pit_preempt_a_end -
+                     ring3_pit_preempt_a_start),
+            PAGE_SIZE, "ring3-pit-preempt-a");
+        ring3_user_task_ids[RING3_PIT_TASK_B_INDEX] = task_create_user(
+            ring3_pit_preempt_b_start,
+            (size_t)(ring3_pit_preempt_b_end -
+                     ring3_pit_preempt_b_start),
+            PAGE_SIZE, "ring3-pit-preempt-b");
+        for (size_t i = 0; i < RING3_SELFTEST_TASK_COUNT; i++) {
+            if (ring3_user_task_ids[i] == 0) {
+                log_msg("[TASK] Creazione dei test Ring 3 fallita\n", 0x0C);
+                halt_kernel();
+            }
+        }
+        for (size_t i = 0; i < RING3_SELFTEST_TASK_COUNT; i++) {
+            if (task_watch_user_timer_stats(ring3_user_task_ids[i]) != 0) {
+                log_msg("[TASK] Registrazione dei test Ring 3 fallita\n",
+                        0x0C);
+                halt_kernel();
+            }
+        }
+
+        if (task_create(ring3_test_monitor, 4096, "ring3-test-monitor") == 0 ||
             task_create(pit_test_a, 4096, "pit-test-a") == 0 ||
             task_create(pit_test_b, 4096, "pit-test-b") == 0 ||
             task_create(pit_preemption_monitor, 4096, "pit-monitor") == 0) {

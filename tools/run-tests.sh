@@ -28,6 +28,8 @@ for marker in \
     "[RING3] write/ticks/yield/validation OK" \
     "[RING3-SCHED] Task A PIT preemption OK" \
     "[RING3-SCHED] Task B PIT preemption OK" \
+    "[RING3-SCHED] Task A timer preemptions verified: " \
+    "[RING3-SCHED] Task B timer preemptions verified: " \
     "[PIT] Timer interrupts verified" \
     "[SCHED] Preemption without yield verified" \
     "[SCHED] Task A progress verified" \

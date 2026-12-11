@@ -18,6 +18,12 @@ static volatile uint32_t need_resched;
 static volatile uint32_t timer_resched_pending;
 static task_scheduler_stats_t scheduler_stats;
 static int scheduler_initialized;
+typedef struct {
+    uint32_t task_id;
+    task_user_timer_stats_t stats;
+} user_timer_watch_t;
+/* Watch records outlive task slots so reaping and slot reuse cannot erase them. */
+static user_timer_watch_t user_timer_watches[MAX_TASKS];
 static volatile uint32_t user_reaped_count;
 static volatile uint32_t user_exception_counts[32];
 static volatile uint32_t user_kernel_fault_count;
@@ -26,6 +32,27 @@ static volatile uint32_t user_io_fault_count;
 
 extern void context_switch(uint32_t* old_esp, uint32_t new_esp);
 extern void task_trampoline(void);
+
+static user_timer_watch_t* find_user_timer_watch(uint32_t task_id) {
+    if (task_id == 0) {
+        return NULL;
+    }
+
+    for (size_t i = 0; i < MAX_TASKS; i++) {
+        if (user_timer_watches[i].task_id == task_id) {
+            return &user_timer_watches[i];
+        }
+    }
+    return NULL;
+}
+
+static void record_user_timer_preemption(uint32_t task_id) {
+    user_timer_watch_t* watch = find_user_timer_watch(task_id);
+
+    if (watch != NULL) {
+        watch->stats.timer_preemptions++;
+    }
+}
 
 static uint32_t irq_save_disable(void) {
     uint32_t flags;
@@ -158,6 +185,9 @@ static void schedule(enum schedule_source source) {
         scheduler_stats.timer_preemptions++;
         if (previous->user_mode) {
             scheduler_stats.user_timer_preemptions++;
+            if (source == SCHEDULE_INTERRUPT) {
+                record_user_timer_preemption(previous->id);
+            }
         }
     } else if (source == SCHEDULE_VOLUNTARY) {
         scheduler_stats.voluntary_switches++;
@@ -190,6 +220,9 @@ int task_init(void) {
         tasks[i].name = NULL;
         tasks[i].entry = NULL;
         tasks[i].user_mode = 0;
+        user_timer_watches[i].task_id = 0;
+        user_timer_watches[i].stats.timer_preemptions = 0;
+        user_timer_watches[i].stats.exited = 0;
         user_exception_counts[i] = 0;
     }
     user_reaped_count = 0;
@@ -514,6 +547,88 @@ void task_scheduler_stats(task_scheduler_stats_t* stats) {
     irq_restore(flags);
 }
 
+int task_watch_user_timer_stats(uint32_t task_id) {
+    uint32_t flags;
+    task_t* task = NULL;
+    user_timer_watch_t* free_watch = NULL;
+
+    if (task_id == 0) {
+        return -1;
+    }
+
+    flags = irq_save_disable();
+    for (size_t i = 0; i < MAX_TASKS; i++) {
+        if (tasks[i].id == task_id && tasks[i].state != TASK_UNUSED &&
+            tasks[i].user_mode) {
+            task = &tasks[i];
+            break;
+        }
+    }
+    if (task == NULL) {
+        irq_restore(flags);
+        return -1;
+    }
+
+    if (find_user_timer_watch(task_id) != NULL) {
+        irq_restore(flags);
+        return -1;
+    }
+    for (size_t i = 0; i < MAX_TASKS; i++) {
+        if (user_timer_watches[i].task_id == 0) {
+            free_watch = &user_timer_watches[i];
+            break;
+        }
+    }
+    if (free_watch == NULL) {
+        irq_restore(flags);
+        return -1;
+    }
+
+    free_watch->task_id = task_id;
+    free_watch->stats.timer_preemptions = 0;
+    free_watch->stats.exited = 0;
+    irq_restore(flags);
+    return 0;
+}
+
+int task_get_user_timer_stats(uint32_t task_id,
+                              task_user_timer_stats_t* stats) {
+    uint32_t flags;
+    user_timer_watch_t* watch;
+
+    if (task_id == 0 || stats == NULL) {
+        return -1;
+    }
+
+    flags = irq_save_disable();
+    watch = find_user_timer_watch(task_id);
+    if (watch == NULL) {
+        irq_restore(flags);
+        return -1;
+    }
+    *stats = watch->stats;
+    irq_restore(flags);
+    return 0;
+}
+
+void task_unwatch_user_timer_stats(uint32_t task_id) {
+    uint32_t flags;
+    user_timer_watch_t* watch;
+
+    if (task_id == 0) {
+        return;
+    }
+
+    flags = irq_save_disable();
+    watch = find_user_timer_watch(task_id);
+    if (watch != NULL) {
+        watch->task_id = 0;
+        watch->stats.timer_preemptions = 0;
+        watch->stats.exited = 0;
+    }
+    irq_restore(flags);
+}
+
 void task_yield(void) {
     need_resched = 1;
     schedule(SCHEDULE_VOLUNTARY);
@@ -548,6 +663,13 @@ void task_exit(void) {
     uint32_t flags = irq_save_disable();
 
     if (current_task != NULL) {
+        if (current_task->user_mode) {
+            user_timer_watch_t* watch =
+                find_user_timer_watch(current_task->id);
+            if (watch != NULL) {
+                watch->stats.exited = 1;
+            }
+        }
         current_task->state = TASK_TERMINATED;
     }
     need_resched = 1;

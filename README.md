@@ -90,7 +90,9 @@ Lo scheduler round-robin gestisce task kernel e task Ring 3 sperimentali. Il PIT
 
 Quando IRQ0 interrompe codice in Ring 3, la CPU usa `TSS.esp0` per passare allo stack kernel del task e salva sullo stack il frame necessario al ritorno (`SS`, `ESP`, `EFLAGS`, `CS`, `EIP`). Lo stub IRQ salva inoltre registri generali e segment selector. Il dispatcher invia l'EOI, il tick PIT richiede la rischedulazione e lo scheduler, se trova un altro task pronto, salva lo stack kernel corrente, aggiorna `TSS.esp0` e carica il CR3 del task successivo. Il task sospeso riprende dallo stesso stack IRQ e ritorna al proprio contesto con `iret`. Lo stack kernel e il frame di ritorno restano quindi distinti per task; il cambio di address space non sostituisce la validazione delle pagine utente.
 
-Il contatore `user_timer_preemptions` distingue i cambi di contesto innescati dal PIT mentre il task interrotto è un task utente. I test QEMU verificano che due payload Ring 3 completino un carico a registri senza `SYS_YIELD`, conservino guardie nei registri attraverso le interruzioni, e che il contatore segnali almeno due cambi PIT da task utente. Questa copertura dimostra il percorso nell'emulatore, non costituisce una verifica su hardware fisico.
+Il contatore globale `user_timer_preemptions` conta i cambi PIT da tutti i task Ring 3. Per le verifiche che richiedono attribuzione, il monitor registra i task per ID con `task_watch_user_timer_stats()` e legge `task_get_user_timer_stats()`: il registro statico, indipendente dagli slot dello scheduler, conserva conteggio e stato di uscita anche dopo il reaping. La statistica individuale avanza solo quando una richiesta PIT viene gestita dal percorso di scheduling da interrupt e il task osservato viene effettivamente sospeso. Il monitor rilascia i record con `task_unwatch_user_timer_stats()` dopo la verifica. La registrazione non alloca memoria dinamica e non impedisce il riuso degli slot; sono disponibili al massimo `MAX_TASKS` osservazioni simultanee.
+
+Nel self-test vengono osservati per ID tutti e sei i task Ring 3. Il monitor verifica che Task A e Task B abbiano ciascuno almeno una preemption PIT, che tutti e sei abbiano raggiunto `SYS_EXIT` e siano stati reaped, che il totale dei sei contatori individuali coincida con il delta di `user_timer_preemptions` e che i frame PMM siano stati recuperati. I payload A/B completano il carico e stampano i marker di successo solo dopo aver verificato i registri. Questa copertura dimostra il percorso nell'emulatore, non costituisce una verifica su hardware fisico.
 
 L'interfaccia `int 0x80` utilizza `EAX` per il numero della system call e `EBX`, `ECX` ed `EDX` per gli argomenti. Le chiamate implementate sono:
 
@@ -146,7 +148,6 @@ Gli stati descrivono ciò che è presente nel codice e ciò che la suite QEMU è
 - Il driver ATA è limitato al percorso PIO LBA28 per il dispositivo IDE primary master previsto; non sono implementati AHCI o DMA.
 - FAT16 supporta nomi 8.3; non sono presenti FAT32 e Long File Names.
 - La shell opera in kernel space e il parsing degli argomenti è essenziale.
-- La preemption PIT verificata riguarda task kernel; non va confusa con una verifica della preemption dei task Ring 3.
 
 ## Requisiti
 
@@ -261,14 +262,22 @@ Lo script controlla l'exit status atteso di QEMU (`33`), la presenza dei marker 
 - fault per accesso utente alla memoria kernel, scrittura sulla pagina codice utente e I/O da Ring 3;
 - yield, exit e recupero dei frame dei task utente;
 - due task Ring 3 distinti eseguono ciascuno 50 milioni di iterazioni Assembly senza `SYS_YIELD`, controllano una guardia in `ESI` e il contatore esatto in `EDI`, stampano marker seriali separati e terminano;
-- il monitor controlla almeno due cambi di contesto PIT mentre era in esecuzione un task Ring 3, oltre al completamento/reaping dei sei task utente e al recupero dei frame;
+- il monitor controlla per ID i conteggi PIT dei sei task Ring 3, richiede almeno una preemption ciascuno per Task A e Task B, verifica l'uscita e il reaping di tutti e sei, la corrispondenza tra somma individuale e totale globale e il recupero dei frame;
 - interrupt PIT e preemption di due task kernel che non chiamano `yield()`;
 - preservazione di un valore in EBX e di una guardia sullo stack durante il context switch;
 - terminazione e reaping di 12 worker kernel in tre gruppi, con controlli sulle risorse heap/PMM.
 
-Il log viene scritto in `build/test-results.log` e non è versionato. Il runner richiede i marker di successo di entrambi i payload Ring 3 e del controllo sul contatore di preemption, oltre ai marker preesistenti; verifica anche l'exit status di QEMU e rifiuta marker di fallimento o panic.
+Il log viene scritto in `build/test-results.log` e non è versionato. Il runner richiede i marker di successo dei payload, `[RING3-SCHED] Task A timer preemptions verified: ...`, `[RING3-SCHED] Task B timer preemptions verified: ...` e `[SCHED] Ring 3 PIT preemption verified`, oltre ai marker preesistenti. Verifica anche l'exit status di QEMU, `[TEST] ALL PASS` e rifiuta marker di fallimento o panic.
 
-**Verifiche eseguite in questa sessione:** `make clean all` completato; `make test` completato con exit status QEMU 33 e `[TEST] ALL PASS`; `make test-qemu` completato con lo stesso esito. Le tre esecuzioni QEMU (`make test`, l'alias `make test-qemu` e la ripetizione finale di `make test`) hanno riportato rispettivamente `0x0000000E`, `0x0000000C` e `0x0000000D` in `user_timer_preemptions`; il log attuale è `build/test-results.log`. La build è stata possibile dopo aver installato nell'ambiente gli strumenti mancanti NASM e QEMU. Il test copre la preemption PIT Ring 3 in QEMU; non verifica persistenza FAT16 dopo riavvio, hardware fisico o tutti i casi limite del paging e delle system call.
+**Verifiche eseguite in questa sessione:** `make clean` e `make all` completati. Tre esecuzioni QEMU indipendenti di `make test` hanno terminato tutte con l'exit status atteso `33`, entrambi i marker individuali, somma dei sei contatori uguale al totale globale e `[TEST] ALL PASS`:
+
+| Esecuzione | Task A | Task B | Totale globale |
+|---|---:|---:|---:|
+| `make test` 1 | `0x00000007` | `0x00000008` | `0x0000000F` |
+| `make test` 2 | `0x00000006` | `0x00000007` | `0x0000000D` |
+| `make test` 3 | `0x00000007` | `0x00000007` | `0x0000000E` |
+
+Il log attuale `build/test-results.log` corrisponde alla terza esecuzione. Il test copre la preemption PIT Ring 3 in QEMU; non verifica persistenza FAT16 dopo riavvio, hardware fisico o tutti i casi limite del paging e delle system call.
 
 ### Debugging con GDB
 
