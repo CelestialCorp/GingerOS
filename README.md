@@ -6,7 +6,7 @@ Il progetto ha finalità didattiche e sperimentali: l'obiettivo è comprendere e
 
 Lo sviluppo segue un'architettura modulare, con verifiche progressive attraverso QEMU e strumenti di debugging come GDB.
 
-> **Stato della documentazione:** 10 dicembre 2026  
+> **Stato della documentazione:** 11 dicembre 2026  
 > **Architettura:** i386 / 32-bit  
 > **Linguaggi:** C freestanding e Assembly NASM  
 > **Bootloader:** GRUB / Multiboot v1  
@@ -102,7 +102,11 @@ File principali: [kernel/pic.c](kernel/pic.c), [kernel/irq.c](kernel/irq.c), [dr
 
 ### 6. Multitasking e scheduler
 
-Il kernel dispone di multitasking sperimentale: thread kernel, scheduler round-robin, preemption PIT e yield. Il percorso timer è IRQ0 → stub \`irq_common\` (salvataggio dei registri) → handler PIT (tick e richiesta di rischedulazione) → scheduler all'epilogo IRQ → context switch Assembly (salvataggio ESP e registri callee-saved) → ripresa dello stack interrotto e \`iret\`. A ogni cambio vengono aggiornati lo stack kernel nel TSS e il page directory; le mappature kernel condivise consentono di completare il ritorno dall'interrupt. I contatori dello scheduler distinguono i cambi di contesto complessivi, le preemption causate dal timer e gli switch volontari. Un task Ring 3 reale viene avviato tramite \`iret\` e usa il TSS per rientrare nel kernel durante syscall ed eccezioni. Il supporto resta limitato: non è presente un loader ELF né NX per lo stack su paging i386 non-PAE.
+Il kernel dispone di multitasking sperimentale con scheduler round-robin, task kernel, task Ring 3, yield e preemption tramite PIT. Il percorso timer è IRQ0 → stub `irq_common` (salvataggio dei registri) → handler PIT (incremento tick e richiesta di rischedulazione) → scheduler all'epilogo IRQ → context switch Assembly → ripresa dello stack interrotto e `iret`. A ogni cambio vengono aggiornati lo stack kernel nel TSS e il page directory. Le statistiche distinguono context switch complessivi, preemption richieste dal timer e switch volontari.
+
+Il self-test PIT attuale crea due task kernel che incrementano contatori in cicli continui senza chiamare `yield()`. Un monitor attende almeno cinque tick e controlla che entrambi i contatori avanzino, che aumentino i context switch e le preemption da timer e che una variabile in EBX e una guardia sullo stack mantengano il valore atteso. Il test stress crea 12 worker kernel in tre gruppi da quattro, ne verifica terminazione/reaping e controlla il recupero delle allocazioni heap e dei frame PMM. Queste prove dimostrano la preemption PIT dei task kernel; **non dimostrano ancora la preemption di un task Ring 3**, che resta da testare separatamente. I test Ring 3 esistenti verificano invece ingresso/uscita, syscall, fault di protezione, yield e recupero delle risorse.
+
+Il supporto resta sperimentale: non è presente un loader ELF né NX per lo stack su paging i386 non-PAE.
 
 File principali: [kernel/task.c](kernel/task.c), [kernel/switch.s](kernel/switch.s), [include/task.h](include/task.h).
 
@@ -170,14 +174,14 @@ La tabella distingue il codice presente dalle funzionalità ancora da completare
 | PMM | Implementato |
 | Paging | Implementato; permessi kernel/user verificati su QEMU |
 | Kernel Heap | Implementato |
-| Multitasking kernel | Round-robin e preemption PIT verificati su QEMU |
+| Multitasking kernel | Round-robin e preemption PIT verificati su QEMU con due task senza `yield()` |
 | Context switch | EBX e guardie dello stack verificati su QEMU |
 | System call | Implementate; percorso Ring 3 verificato su QEMU |
 | ATA PIO | Implementato per il dispositivo previsto |
 | VFS | Implementato |
 | FAT16 | Lettura e scrittura di base |
 | Shell | Implementata in kernel space |
-| Infrastruttura Ring 3 | Transizione, syscall e fault di protezione verificati su QEMU; supporto sperimentale |
+| Infrastruttura Ring 3 | Transizione, syscall, yield, exit e fault di protezione verificati su QEMU; preemption PIT Ring 3 ancora da testare |
 | Isolamento Ring 3 | Base verificata su QEMU; supporto generale e casi limite da consolidare |
 | FAT32 | Da implementare |
 | Networking | Da implementare |
@@ -260,7 +264,7 @@ GingerOS/
 └── README.md
 \`\`\`
 
-La directory \`build/\` contiene artefatti generati dalla compilazione e dai test; non è codice sorgente. I file e le configurazioni presenti nel repository non devono essere rimossi senza averne prima verificato l'utilizzo.
+La directory `build/` contiene artefatti generati dalla compilazione e dai test; non è codice sorgente. **Nello stato attuale del repository alcuni di questi artefatti risultano ancora tracciati da Git** (file `.o`, kernel ELF, ISO e contenuto di `iso-root`). La loro rimozione e l'introduzione di regole `.gitignore` vanno gestite in una modifica separata, verificando prima che nessun flusso di lavoro dipenda da tali file.
 
 ## 2.5 File di riferimento
 
@@ -553,8 +557,9 @@ Il percorso `SYS_WRITE` valida intervallo completo, overflow, limite user/kernel
 #### 8.5 Test automatici — Priorità alta
 
 - **Implementato:** \`make test\` e \`make test-qemu\` verificano exit status QEMU, timeout, marcatori funzionali Ring 3 e PIT e assenza di errori/panic.
-- **Verificato:** PMM alloc/free, heap, syscall, protezione paging, TSS I/O, yield, exit, preemption PIT senza yield, preservazione di EBX/stack, terminazione/reaping/riuso di worker e stabilità del contatore heap/PMM.
-- Da ampliare: paging edge cases, lifecycle più esteso e persistenza FAT16.
+- **Verificato nel log QEMU committato:** PMM alloc/free, heap, syscall, protezione paging, TSS I/O, yield, exit, preemption PIT di due task kernel senza `yield()`, controllo di EBX e di una guardia sullo stack, terminazione/reaping di 12 worker e controlli di recupero heap/PMM.
+- **Non ancora verificato:** preemption PIT di task Ring 3, stress prolungato, fairness su carichi più ampi e casi limite paging/syscall.
+- Il report dell'agente registra tre esecuzioni positive dei target QEMU. Il log committato è una registrazione di quelle prove, non sostituisce una nuova esecuzione dopo modifiche future.
 
 #### 8.6 Diagnostica — Priorità media
 
@@ -569,7 +574,7 @@ Ordine operativo consigliato:
 
 | Ordine | Attività | Priorità |
 |---|---|---|
-| 1 | Estendere i test Ring 3 a preemption timer e più address space | Alta |
+| 1 | Estendere la preemption PIT ai task Ring 3 e testare più address space | Alta |
 | 2 | Hardening syscall e test dei buffer cross-page | Alta |
 | 3 | Consolidamento FAT16 e VFS | Alta |
 | 4 | Correzione e ampliamento test automatici | Alta |
@@ -648,7 +653,8 @@ Questa sezione rappresenta la cronologia operativa del progetto. **Ogni AI Agent
 | Data | Ora | Agente | Processo | Esito | Note |
 |---|---|---|---|---|---|
 | 2026-12-10 | 20:51 | ChatGPT | Revisione finale della documentazione Ring 3 | Completato | Allineati tabella componenti e Fase 5 alla verifica QEMU pubblicata; restano esplicitate le limitazioni e i test ancora necessari. |
-| 2026-12-11 | 17:11 | Copilot SDK (AI assistant) | Verifica preemption PIT e stress scheduler | Completato su QEMU | Aggiunte metriche scheduler e test senza \`yield()\` con controllo tick, progressi, EBX/stack e tre cicli di worker con reaping e riuso. \`make all\`, \`make image\`, \`make bios-iso\`, \`make test\` e \`make test-qemu\` verificati; i target QEMU hanno superato tre esecuzioni. Il task idle è controllato come fallback pronto/in esecuzione; non viene simulata l'assenza del task idle stesso. |
+| 2026-12-11 | 17:11 | Copilot SDK (AI assistant) | Verifica preemption PIT e stress scheduler | Completato su QEMU secondo il report dell'agente | Aggiunte metriche scheduler e test senza `yield()` con controllo tick, progressi, EBX/stack e tre cicli di worker con reaping e riuso. Il report registra `make all`, `make image`, `make bios-iso`, `make test` e `make test-qemu` superati e tre esecuzioni QEMU positive. Il test di preemption riguarda task kernel; la preemption Ring 3 resta da verificare. Il task idle è controllato come fallback pronto/in esecuzione. |
+| 2026-12-11 | 17:35 | ChatGPT | Revisione statica repository e aggiornamento README | Completato | Riesaminati scheduler, PIT, IRQ, context switch, test QEMU e documentazione. Chiarita la distinzione tra preemption kernel già testata e preemption Ring 3 ancora aperta; annotati gli artefatti `build/` ancora tracciati. Non è stata eseguita una nuova build QEMU durante questa revisione. |
 | 2026-12-10 | 20:40 | ChatGPT | Ristrutturazione e aggiornamento README | Completato | Documentazione riorganizzata e aggiornata sulla base dell'ispezione del repository e del confronto con la roadmap. |
 | 2026-12-10 | 19:49 | Copilot SDK (AI assistant) | Analisi e prima correzione infrastruttura Ring 3 | Parziale | Modificati GDT/TSS, frame task utente, pagine utente, syscall permission checks e scheduler timer. Build `make clean all` verificata. `make test` eseguito su QEMU ma non superato: mancavano i marcatori positivi della suite e il task Ring 3 end-to-end non è stato dichiarato completo. |
 | 2026-12-10 | 20:35 | Copilot SDK (AI assistant) | Isolamento Ring 3 e test end-to-end QEMU | Completato per il percorso sperimentale | Direct map kernel separata dall'heap, tabelle kernel condivise supervisor, frame utente dedicati, TSS/I/O, syscall e teardown verificati. `make clean all`, `make image`, `make bios-iso`, `make test` e `make test-qemu` superati; log seriale con exit status QEMU 33. Restano loader generale, NX, preemption test dedicato, edge case cross-page e consolidamento panic. |
