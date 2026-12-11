@@ -151,6 +151,8 @@ Gli stati descrivono ciò che è presente nel codice e ciò che la suite QEMU è
 - La preemption Ring 3 è verificata con payload Assembly controllati in QEMU; il test non copre hardware fisico, carichi userspace generici o tutti i possibili interleaving di interrupt e system call.
 - Il driver ATA è limitato al percorso PIO LBA28 per il dispositivo IDE primary master previsto; non sono implementati AHCI o DMA.
 - FAT16 supporta nomi 8.3; non sono presenti FAT32 e Long File Names. Le scritture non sono transazionali: un errore o un'interruzione durante aggiornamenti multipli può lasciare dati o metadati parzialmente aggiornati. Non è promessa la consistenza dopo un crash o un power loss.
+- **Da correggere — `fat_unlink()`:** il codice marca la directory entry come eliminata prima di liberare la catena FAT. Se la validazione o la liberazione della catena fallisce, il file può diventare irraggiungibile lasciando cluster ancora allocati. Occorre consolidare l'ordine delle operazioni e la gestione dell'errore.
+- **Da correggere — `vfs_open()` con `O_TRUNC`:** il codice tronca il file prima di riservare uno slot nella tabella dei descriptor aperti. Se tutti i `VFS_MAX_FILES` descriptor sono occupati, l'apertura può fallire dopo aver già svuotato il file. Lo slot deve essere riservato prima dell'operazione distruttiva, oppure l'operazione deve avere un rollback affidabile.
 - Il filesystem non implementa cache, journaling o locking per accessi concorrenti; i test controllano le operazioni sequenziali sul singolo task di test.
 - La persistenza e l'esaurimento dello spazio sono verificati con un'immagine FAT16 virtuale e QEMU, non con hardware fisico o dischi host.
 - La shell opera in kernel space e il parsing degli argomenti è essenziale.
@@ -300,6 +302,8 @@ Il target compila il kernel, genera `build/fs-test-disk.img` una sola volta all'
 
 L'immagine dedicata è una FAT16 minima valida per il test (4.152 settori, cluster da un settore) con 32 cluster inizialmente liberi; gli altri cluster sono riservati per rendere rapido e deterministico il test di volume pieno. L'immagine ordinaria di `make image` non viene usata né modificata da `make test-fs`. Il runner verifica per entrambe le fasi exit status QEMU `33`, `[TEST] ALL PASS`, i marker seriali richiesti e l'assenza di marker di errore/panic. Al termine controlla anche che le due copie FAT siano identiche. Il log combinato è `build/test-fs-results.log`; i log separati dei due avvii sono `build/test-fs-results.log.write.log` e `build/test-fs-results.log.verify.log`.
 
+La suite copre i percorsi sequenziali descritti sopra, ma **non verifica ancora** il fallimento di `fat_unlink()` su una catena FAT malformata né l'apertura con `O_TRUNC` quando tutti i descriptor VFS sono occupati. Questi due casi sono limitazioni note emerse dalla revisione statica e restano attività da correggere e testare; non sono presentati come verifiche superate.
+
 **Verifiche FAT16/VFS eseguite in questa sessione:** `make test-fs` ha superato entrambe le fasi QEMU sulla stessa immagine. La fase di scrittura ha emesso `[FAT16] Volume full handled without corruption`, `[FAT16] Cluster reclamation verified`, `[FAT16] Write phase completed` e `[TEST] ALL PASS`; il secondo avvio ha emesso `[FAT16] Small file persistence OK`, `[FAT16] Multi-cluster persistence OK`, `[VFS] Nested directory persistence OK`, `[FAT16] Persistence tests passed` e `[TEST] ALL PASS`. Il controllo finale ha confermato `[FAT16] FAT copies synchronized`. Questa verifica dimostra persistenza dopo riavvio controllato in QEMU, non atomicità o resistenza a un'interruzione improvvisa.
 
 ### Debugging con GDB
@@ -428,7 +432,7 @@ La roadmap seguente è una sintesi delle lacune e delle priorità riportate nell
 |---|---|---|
 | Alta | Ampliare i test dei task Ring 3 | Estendere i casi oltre i payload Assembly e il percorso PIT/lifecycle già verificati in QEMU |
 | Alta | Ampliare i test delle system call | Aggiungere casi cross-page e ulteriori limiti dei buffer |
-| Alta | Ampliare i test FAT16/VFS | Aggiungere fault injection, ulteriori limiti di directory e test di consistenza oltre ai percorsi sequenziali coperti da `make test-fs` |
+| Alta | Correggere e testare errori FAT16/VFS | Rendere sicuro l'ordine delle operazioni in `fat_unlink()`, riservare il descriptor prima di `O_TRUNC` e aggiungere test per catene malformate, esaurimento descriptor e fault injection |
 | Alta | Ampliare la copertura dei test automatici | Aggiungere casi limite per paging, system call e lifecycle mantenendo test QEMU ripetibili |
 | Media | Unificare la gestione `panic()` | Rimuovere implementazioni duplicate e file non collegati dal build corrente |
 | Media | Migliorare la shell | Parser, gestione degli errori e separazione della logica |
