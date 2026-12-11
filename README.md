@@ -112,9 +112,13 @@ Il supporto Ring 3 è sperimentale: i test avviano piccoli payload Assembly incl
 - **Tastiera:** controller PS/2 con decodifica di base Scancode Set 1 e buffer non bloccante.
 - **PIT:** timer programmabile, configurato a 100 Hz dall'inizializzazione del kernel.
 - **ATA:** accesso PIO al dispositivo IDE primary master, con indirizzamento LBA28.
-- **VFS:** interfaccia comune per apertura, lettura, scrittura, elenco, creazione e rimozione di nodi.
-- **FAT16:** accesso di base a file e directory, con nomi 8.3.
+- **VFS:** apertura, lettura, scrittura, seek, truncation esplicita, elenco, creazione e rimozione. L'elenco distingue fine directory ed errore del filesystem.
+- **FAT16:** lettura e scrittura di file, catene multi-cluster anche non contigue, directory annidate, unlink e nomi 8.3. Le modifiche aggiornano entrambe le copie FAT; l'allocatore controlla i limiti e rifiuta catene interrotte o cicliche.
 - **Shell:** eseguita in kernel space e collegata al VFS.
+
+Le letture e scritture FAT16 operano settore per settore e preservano i byte non interessati con read-modify-write. `vfs_seek()` permette accessi a offset; i buchi creati scrivendo oltre EOF vengono azzerati. `O_TRUNC` tronca prima di aprire in scrittura, mentre una normale sovrascrittura non riduce implicitamente il file. Errori ATA, FAT e `readdir` vengono riportati al VFS; i comandi shell di scrittura segnalano gli errori invece di ignorare i risultati. La suite QEMU `make test-fs` verifica i contenuti dopo due avvii distinti con la stessa immagine.
+
+Queste garanzie non rendono FAT16 crash-safe: non sono implementati journaling, scritture atomiche multi-settore o recovery dopo spegnimento improvviso. La verifica di persistenza documentata riguarda riavvii controllati di QEMU.
 
 ## Funzionalità e stato
 
@@ -132,7 +136,7 @@ Gli stati descrivono ciò che è presente nel codice e ciò che la suite QEMU è
 | Scheduler e context switch kernel | 🚧 Implementati | Preemption PIT kernel e Ring 3 verificata nella suite QEMU |
 | Ring 3 e system call | 🚧 Sperimentale | Syscall, yield, exit, fault di protezione e preemption PIT testati; niente loader ELF generale |
 | ATA PIO | 🚧 Implementato per target previsto | Primary master IDE, LBA28 |
-| VFS e FAT16 | 🚧 Implementati | Funzioni di base; persistenza non coperta dalla suite automatica |
+| VFS e FAT16 | 🚧 Implementati e verificati in QEMU | Lettura/scrittura, truncation, seek, catene multi-cluster, directory annidate, unlink, volume pieno e persistenza su due boot; niente journaling |
 | Shell | 🚧 Implementata | Kernel space, parser semplice |
 | FAT32 | ⬜ Pianificato | Non presente |
 | Networking | ⬜ Pianificato | Non presente |
@@ -146,7 +150,9 @@ Gli stati descrivono ciò che è presente nel codice e ciò che la suite QEMU è
 - Il codice Ring 3 è un'infrastruttura sperimentale e non include un loader ELF o un ambiente userspace generale.
 - La preemption Ring 3 è verificata con payload Assembly controllati in QEMU; il test non copre hardware fisico, carichi userspace generici o tutti i possibili interleaving di interrupt e system call.
 - Il driver ATA è limitato al percorso PIO LBA28 per il dispositivo IDE primary master previsto; non sono implementati AHCI o DMA.
-- FAT16 supporta nomi 8.3; non sono presenti FAT32 e Long File Names.
+- FAT16 supporta nomi 8.3; non sono presenti FAT32 e Long File Names. Le scritture non sono transazionali: un errore o un'interruzione durante aggiornamenti multipli può lasciare dati o metadati parzialmente aggiornati. Non è promessa la consistenza dopo un crash o un power loss.
+- Il filesystem non implementa cache, journaling o locking per accessi concorrenti; i test controllano le operazioni sequenziali sul singolo task di test.
+- La persistenza e l'esaurimento dello spazio sono verificati con un'immagine FAT16 virtuale e QEMU, non con hardware fisico o dischi host.
 - La shell opera in kernel space e il parsing degli argomenti è essenziale.
 
 ## Requisiti
@@ -269,7 +275,7 @@ Lo script controlla l'exit status atteso di QEMU (`33`), la presenza dei marker 
 
 Il log viene scritto in `build/test-results.log` e non è versionato. Il runner richiede i marker di successo dei payload, `[RING3-SCHED] Task A timer preemptions verified: ...`, `[RING3-SCHED] Task B timer preemptions verified: ...` e `[SCHED] Ring 3 PIT preemption verified`, oltre ai marker preesistenti. Verifica anche l'exit status di QEMU, `[TEST] ALL PASS` e rifiuta marker di fallimento o panic.
 
-**Verifiche eseguite in questa sessione:** `make clean` e `make all` completati. Tre esecuzioni QEMU indipendenti di `make test` hanno terminato tutte con l'exit status atteso `33`, entrambi i marker individuali, somma dei sei contatori uguale al totale globale e `[TEST] ALL PASS`:
+Tre esecuzioni QEMU indipendenti di `make test` svolte nel precedente ciclo di verifica hanno terminato con exit status `33`, entrambi i marker individuali, somma dei sei contatori uguale al totale globale e `[TEST] ALL PASS`:
 
 | Esecuzione | Task A | Task B | Totale globale |
 |---|---:|---:|---:|
@@ -277,7 +283,24 @@ Il log viene scritto in `build/test-results.log` e non è versionato. Il runner 
 | `make test` 2 | `0x00000006` | `0x00000007` | `0x0000000D` |
 | `make test` 3 | `0x00000007` | `0x00000007` | `0x0000000E` |
 
-Il log attuale `build/test-results.log` corrisponde alla terza esecuzione. Il test copre la preemption PIT Ring 3 in QEMU; non verifica persistenza FAT16 dopo riavvio, hardware fisico o tutti i casi limite del paging e delle system call.
+Nella verifica finale del consolidamento FAT16, `make clean`, `make all` e `make test` sono riusciti. Quest'ultima esecuzione QEMU è terminata con exit status `33`, `[TEST] ALL PASS`, Task A con `0x00000008` preemption PIT, Task B con `0x00000007` e totale globale `0x0000000F`; `build/test-results.log` contiene questo run più recente. La suite `make test` verifica preemption PIT Ring 3 e lifecycle in QEMU, ma non verifica il filesystem; la persistenza FAT16 è coperta separatamente da `make test-fs`. Nessuna delle due suite verifica hardware fisico o tutti i casi limite del paging e delle system call.
+
+### Test FAT16/VFS e persistenza
+
+Eseguire:
+
+```bash
+make test-fs
+```
+
+Il target compila il kernel, genera `build/fs-test-disk.img` una sola volta all'inizio dell'esecuzione e poi avvia due processi QEMU distinti usando lo stesso file immagine:
+
+1. `fat16-write-test` monta il volume, crea file e directory annidate, scrive dati piccoli e multi-cluster, forza una catena non contigua con un file spacer, verifica lettura parziale e sovrascrittura con `O_TRUNC`, controlla i percorsi inesistenti e il rifiuto della rimozione di directory non vuote. Esaurisce poi i cluster liberi, controlla il fallimento senza crescita della dimensione e verifica che `unlink` restituisca cluster riutilizzabili.
+2. `fat16-verify-test` riavvia GingerOS senza rigenerare il volume, rimonta la stessa immagine e confronta dimensioni e byte dei file persistenti, inclusi file vuoto, file multi-cluster e file in directory annidata.
+
+L'immagine dedicata è una FAT16 minima valida per il test (4.152 settori, cluster da un settore) con 32 cluster inizialmente liberi; gli altri cluster sono riservati per rendere rapido e deterministico il test di volume pieno. L'immagine ordinaria di `make image` non viene usata né modificata da `make test-fs`. Il runner verifica per entrambe le fasi exit status QEMU `33`, `[TEST] ALL PASS`, i marker seriali richiesti e l'assenza di marker di errore/panic. Al termine controlla anche che le due copie FAT siano identiche. Il log combinato è `build/test-fs-results.log`; i log separati dei due avvii sono `build/test-fs-results.log.write.log` e `build/test-fs-results.log.verify.log`.
+
+**Verifiche FAT16/VFS eseguite in questa sessione:** `make test-fs` ha superato entrambe le fasi QEMU sulla stessa immagine. La fase di scrittura ha emesso `[FAT16] Volume full handled without corruption`, `[FAT16] Cluster reclamation verified`, `[FAT16] Write phase completed` e `[TEST] ALL PASS`; il secondo avvio ha emesso `[FAT16] Small file persistence OK`, `[FAT16] Multi-cluster persistence OK`, `[VFS] Nested directory persistence OK`, `[FAT16] Persistence tests passed` e `[TEST] ALL PASS`. Il controllo finale ha confermato `[FAT16] FAT copies synchronized`. Questa verifica dimostra persistenza dopo riavvio controllato in QEMU, non atomicità o resistenza a un'interruzione improvvisa.
 
 ### Debugging con GDB
 
@@ -383,6 +406,7 @@ GingerOS/
 ├── linker.ld
 └── tools/
     ├── mkdisk.py
+    ├── run-fs-tests.sh
     └── run-tests.sh
 ```
 
@@ -404,7 +428,7 @@ La roadmap seguente è una sintesi delle lacune e delle priorità riportate nell
 |---|---|---|
 | Alta | Ampliare i test dei task Ring 3 | Estendere i casi oltre i payload Assembly e il percorso PIT/lifecycle già verificati in QEMU |
 | Alta | Ampliare i test delle system call | Aggiungere casi cross-page e ulteriori limiti dei buffer |
-| Alta | Consolidare FAT16 e VFS | Verificare lettura/scrittura, allocazione cluster, error handling e persistenza |
+| Alta | Ampliare i test FAT16/VFS | Aggiungere fault injection, ulteriori limiti di directory e test di consistenza oltre ai percorsi sequenziali coperti da `make test-fs` |
 | Alta | Ampliare la copertura dei test automatici | Aggiungere casi limite per paging, system call e lifecycle mantenendo test QEMU ripetibili |
 | Media | Unificare la gestione `panic()` | Rimuovere implementazioni duplicate e file non collegati dal build corrente |
 | Media | Migliorare la shell | Parser, gestione degli errori e separazione della logica |
@@ -426,7 +450,7 @@ Prima di proporre modifiche:
    make test
    ```
 
-6. Eseguire anche `make image` e `make bios-iso` quando le modifiche coinvolgono storage o boot.
+6. Eseguire anche `make test-fs` per modifiche a VFS/FAT16 e `make image` / `make bios-iso` quando le modifiche coinvolgono storage o boot.
 7. Controllare `build/test-results.log`, riportando i test effettivamente eseguiti e gli eventuali limiti.
 8. Aggiornare questo README se cambiano architettura, comandi, test, limitazioni o stato di sviluppo.
 

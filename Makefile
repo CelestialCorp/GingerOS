@@ -12,6 +12,9 @@ LDFLAGS := -m elf_i386 -T linker.ld -nostdlib
 BUILD_DIR := build
 TARGET    := $(BUILD_DIR)/kernel.elf
 DISK_IMAGE := $(BUILD_DIR)/disk.img
+FS_TEST_DISK := $(BUILD_DIR)/fs-test-disk.img
+FS_TEST_SCRIPT := tools/run-fs-tests.sh
+FS_TEST_LOG := $(BUILD_DIR)/test-fs-results.log
 ISO_ROOT  := $(BUILD_DIR)/iso-root
 ISO_IMAGE := $(BUILD_DIR)/myos-bios.iso
 OBJS      := $(BUILD_DIR)/boot.o $(BUILD_DIR)/gdt_asm.o \
@@ -28,7 +31,7 @@ OBJS      := $(BUILD_DIR)/boot.o $(BUILD_DIR)/gdt_asm.o \
              $(BUILD_DIR)/vfs.o $(BUILD_DIR)/fat.o \
              $(BUILD_DIR)/shell.o
 
-.PHONY: all run run-iso debug clean image bios-iso test test-qemu
+.PHONY: all run run-iso debug clean image bios-iso test test-qemu test-fs
 
 all: $(TARGET)
 
@@ -142,6 +145,10 @@ test: $(TARGET) $(DISK_IMAGE) $(TEST_SCRIPT)
 	@$(SHELL) $(TEST_SCRIPT) $(QEMU) $(TARGET) $(DISK_IMAGE) $(TEST_LOG)
 
 test-qemu: test
+
+test-fs: $(TARGET) $(FS_TEST_SCRIPT) | $(BUILD_DIR)
+	$(PYTHON) tools/mkdisk.py --fs-test $(FS_TEST_DISK)
+	@$(SHELL) $(FS_TEST_SCRIPT) $(QEMU) $(TARGET) $(FS_TEST_DISK) $(FS_TEST_LOG)
 
 clean:
 	rm -rf $(BUILD_DIR)

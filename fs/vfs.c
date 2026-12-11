@@ -93,8 +93,11 @@ int vfs_mount_root(vfs_node_t* root) {
 
 int vfs_open(const char* path, int flags) {
     vfs_node_t* node;
+    int access_mode = flags & O_ACCMODE;
 
-    if (flags != O_RDONLY && flags != O_WRONLY && flags != O_RDWR) {
+    if ((flags & ~(O_ACCMODE | O_TRUNC)) != 0 ||
+        access_mode == O_ACCMODE ||
+        ((flags & O_TRUNC) != 0 && access_mode == O_RDONLY)) {
         return -1;
     }
 
@@ -102,12 +105,17 @@ int vfs_open(const char* path, int flags) {
     if (node == NULL) {
         return -1;
     }
+    if ((flags & O_TRUNC) != 0 &&
+        (node->truncate == NULL || node->truncate(node, 0) != 0)) {
+        release_node(node);
+        return -1;
+    }
 
     for (size_t i = 0; i < VFS_MAX_FILES; i++) {
         if (!open_files[i].used) {
             open_files[i].node = node;
             open_files[i].offset = 0;
-            open_files[i].flags = flags;
+            open_files[i].flags = access_mode;
             open_files[i].used = 1;
             return (int)i;
         }
@@ -128,7 +136,7 @@ int32_t vfs_read(int fd, void* buffer, uint32_t length) {
     }
 
     file = &open_files[fd];
-    if (file->node->read == NULL) {
+    if (file->offset > UINT32_MAX - length || file->node->read == NULL) {
         return -1;
     }
 
@@ -150,7 +158,7 @@ int32_t vfs_write(int fd, const void* buffer, uint32_t length) {
     }
 
     file = &open_files[fd];
-    if (file->node->write == NULL) {
+    if (file->offset > UINT32_MAX - length || file->node->write == NULL) {
         return -1;
     }
 
@@ -174,6 +182,14 @@ int vfs_close(int fd) {
     return 0;
 }
 
+int vfs_seek(int fd, uint32_t offset) {
+    if (fd < 0 || fd >= (int)VFS_MAX_FILES || !open_files[fd].used) {
+        return -1;
+    }
+    open_files[fd].offset = offset;
+    return 0;
+}
+
 int vfs_list(const char* path, vfs_list_callback_t callback, void* context) {
     vfs_node_t* directory = resolve_path(path);
     int owned;
@@ -189,9 +205,22 @@ int vfs_list(const char* path, vfs_list_callback_t callback, void* context) {
 
     owned = directory != root_node;
     for (uint32_t index = 0;; index++) {
-        vfs_node_t* child = directory->readdir(directory, index);
-        if (child == NULL) {
+        vfs_node_t* child = NULL;
+        int result = directory->readdir(directory, index, &child);
+        if (result < 0) {
+            if (owned) {
+                release_node(directory);
+            }
+            return -1;
+        }
+        if (result == 0) {
             break;
+        }
+        if (child == NULL) {
+            if (owned) {
+                release_node(directory);
+            }
+            return -1;
         }
         callback(child, context);
         release_node(child);

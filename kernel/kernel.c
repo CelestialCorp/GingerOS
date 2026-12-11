@@ -34,7 +34,7 @@ static void log_msg(const char* msg, uint8_t vga_color) {
     serial_write(msg);
 }
 
-static void halt_kernel(void) {
+static __attribute__((noreturn)) void halt_kernel(void) {
     __asm__ volatile ("cli");
     for (;;) {
         __asm__ volatile ("hlt");
@@ -400,17 +400,20 @@ static void pit_stress_worker(void) {
     syscall_exit();
 }
 
-static int has_selftest_argument(uint32_t mb_info_addr) {
+static int has_boot_argument(uint32_t mb_info_addr, const char* expected) {
     const multiboot_info_t* info =
         (const multiboot_info_t*)(uintptr_t)mb_info_addr;
     const char* command_line;
-    static const char expected[] = "ring3-selftest";
+    size_t expected_length = 0;
     size_t cursor = 0;
 
-    if (mb_info_addr == 0 ||
+    if (expected == NULL || mb_info_addr == 0 ||
         (info->flags & MULTIBOOT_INFO_CMDLINE) == 0 ||
         info->cmdline == 0) {
         return 0;
+    }
+    while (expected[expected_length] != '\0') {
+        expected_length++;
     }
 
     command_line = (const char*)(uintptr_t)info->cmdline;
@@ -430,7 +433,7 @@ static int has_selftest_argument(uint32_t mb_info_addr) {
             cursor++;
         }
         length = cursor - start;
-        if (length == sizeof(expected) - 1U) {
+        if (length == expected_length) {
             size_t i;
             for (i = 0; i < length; i++) {
                 if (command_line[start + i] != expected[i]) {
@@ -443,6 +446,323 @@ static int has_selftest_argument(uint32_t mb_info_addr) {
         }
     }
     return 0;
+}
+
+static int has_selftest_argument(uint32_t mb_info_addr) {
+    return has_boot_argument(mb_info_addr, "ring3-selftest");
+}
+
+static int fs_test_text_equal(const char* first, const char* second) {
+    size_t i = 0;
+    while (first[i] != '\0' && second[i] != '\0') {
+        if (first[i] != second[i]) {
+            return 0;
+        }
+        i++;
+    }
+    return first[i] == second[i];
+}
+
+static int fs_test_write_all(int fd, const uint8_t* data, uint32_t length) {
+    uint32_t offset = 0;
+    while (offset < length) {
+        int32_t written = vfs_write(fd, data + offset, length - offset);
+        if (written <= 0) {
+            return -1;
+        }
+        offset += (uint32_t)written;
+    }
+    return 0;
+}
+
+static int fs_test_write_path(const char* path, const uint8_t* data,
+                              uint32_t length) {
+    int fd = vfs_open(path, O_WRONLY | O_TRUNC);
+    if (fd < 0) {
+        if (vfs_create(path) != 0) {
+            return -1;
+        }
+        fd = vfs_open(path, O_WRONLY | O_TRUNC);
+    }
+    if (fd < 0) {
+        return -1;
+    }
+    int result = fs_test_write_all(fd, data, length);
+    if (vfs_close(fd) != 0) {
+        result = -1;
+    }
+    return result;
+}
+
+static int fs_test_read_matches(const char* path, const uint8_t* expected,
+                                uint32_t expected_size) {
+    uint8_t buffer[128];
+    uint32_t size = 0;
+    uint32_t offset = 0;
+    int fd = vfs_open(path, O_RDONLY);
+    if (fd < 0 || vfs_file_size(fd, &size) != 0 ||
+        size != expected_size) {
+        if (fd >= 0) {
+            (void)vfs_close(fd);
+        }
+        return -1;
+    }
+    while (offset < expected_size) {
+        uint32_t amount = expected_size - offset;
+        if (amount > sizeof(buffer)) {
+            amount = sizeof(buffer);
+        }
+        int32_t read = vfs_read(fd, buffer, amount);
+        if (read <= 0 || (uint32_t)read > amount) {
+            (void)vfs_close(fd);
+            return -1;
+        }
+        for (uint32_t i = 0; i < (uint32_t)read; i++) {
+            if (buffer[i] != expected[offset + i]) {
+                (void)vfs_close(fd);
+                return -1;
+            }
+        }
+        offset += (uint32_t)read;
+    }
+    int32_t extra = vfs_read(fd, buffer, 1);
+    int close_result = vfs_close(fd);
+    return extra == 0 && close_result == 0 ? 0 : -1;
+}
+
+static int fs_test_read_range(const char* path, uint32_t offset,
+                              const uint8_t* expected, uint32_t length) {
+    uint8_t buffer[128];
+    int fd = vfs_open(path, O_RDONLY);
+    if (fd < 0 || vfs_seek(fd, offset) != 0) {
+        if (fd >= 0) {
+            (void)vfs_close(fd);
+        }
+        return -1;
+    }
+    uint32_t read_offset = 0;
+    while (read_offset < length) {
+        uint32_t amount = length - read_offset;
+        if (amount > sizeof(buffer)) {
+            amount = sizeof(buffer);
+        }
+        int32_t count = vfs_read(fd, buffer, amount);
+        if (count <= 0 || (uint32_t)count > amount) {
+            (void)vfs_close(fd);
+            return -1;
+        }
+        for (uint32_t i = 0; i < (uint32_t)count; i++) {
+            if (buffer[i] != expected[read_offset + i]) {
+                (void)vfs_close(fd);
+                return -1;
+            }
+        }
+        read_offset += (uint32_t)count;
+    }
+    return vfs_close(fd);
+}
+
+typedef struct {
+    const char* name;
+    uint32_t count;
+    int found;
+} fs_test_directory_context_t;
+
+static void fs_test_directory_entry(const vfs_node_t* node, void* context) {
+    fs_test_directory_context_t* result =
+        (fs_test_directory_context_t*)context;
+    result->count++;
+    if (fs_test_text_equal(node->name, result->name)) {
+        result->found = 1;
+    }
+}
+
+static __attribute__((noreturn)) void fs_test_fail(const char* reason) {
+    serial_write("[FAT16] FAIL ");
+    serial_write(reason);
+    serial_write("\n");
+    outb(0xF4, 0x11);
+    halt_kernel();
+}
+
+static void fs_test_write_phase(void) {
+    static const uint8_t small_data[] = "GingerOS FAT16 persistence\n";
+    static const uint8_t nested_data[] = "Nested directory survived reboot\n";
+    static const uint8_t short_data[] = "short";
+    uint8_t large_data[3U * 512U + 37U];
+    uint8_t spacer_data[512];
+    uint8_t sector_data[512];
+    uint8_t trunc_data[600];
+    uint32_t size = 0;
+    int fd;
+
+    if (vfs_mkdir("/FSTEST") != 0 ||
+        vfs_mkdir("/FSTEST/NEST") != 0) {
+        fs_test_fail("directory creation failed");
+    }
+    if (vfs_create("/FSTEST/EMPTY.BIN") != 0) {
+        fs_test_fail("empty file creation failed");
+    }
+    fd = vfs_open("/FSTEST/EMPTY.BIN", O_RDONLY);
+    if (fd < 0 || vfs_file_size(fd, &size) != 0 || size != 0 ||
+        vfs_read(fd, sector_data, 1) != 0) {
+        fs_test_fail("empty file read failed");
+    }
+    (void)vfs_close(fd);
+
+    if (fs_test_write_path("/FSTEST/SMALL.TXT", small_data,
+                           sizeof(small_data) - 1U) != 0) {
+        fs_test_fail("small file write failed");
+    }
+    for (uint32_t i = 0; i < sizeof(large_data); i++) {
+        large_data[i] = (uint8_t)(i * 37U + 11U);
+    }
+    for (uint32_t i = 0; i < sizeof(spacer_data); i++) {
+        spacer_data[i] = (uint8_t)(0xA5U ^ i);
+    }
+    if (vfs_create("/FSTEST/LARGE.BIN") != 0 ||
+        (fd = vfs_open("/FSTEST/LARGE.BIN", O_WRONLY)) < 0 ||
+        fs_test_write_all(fd, large_data, 512) != 0 ||
+        vfs_close(fd) != 0 ||
+        fs_test_write_path("/FSTEST/SPACER.BIN", spacer_data,
+                           sizeof(spacer_data)) != 0 ||
+        (fd = vfs_open("/FSTEST/LARGE.BIN", O_WRONLY)) < 0 ||
+        vfs_seek(fd, 512) != 0 ||
+        fs_test_write_all(fd, large_data + 512,
+                          sizeof(large_data) - 512U) != 0 ||
+        vfs_close(fd) != 0) {
+        fs_test_fail("fragmented multi-cluster write failed");
+    }
+    if (fs_test_write_path("/FSTEST/NEST/NESTED.TXT", nested_data,
+                           sizeof(nested_data) - 1U) != 0) {
+        fs_test_fail("nested file write failed");
+    }
+
+    for (uint32_t i = 0; i < sizeof(trunc_data); i++) {
+        trunc_data[i] = (uint8_t)(i ^ 0x6DU);
+    }
+    if (fs_test_write_path("/FSTEST/TRUNC.TXT", trunc_data,
+                           sizeof(trunc_data)) != 0 ||
+        (fd = vfs_open("/FSTEST/TRUNC.TXT", O_WRONLY | O_TRUNC)) < 0 ||
+        fs_test_write_all(fd, short_data, sizeof(short_data) - 1U) != 0 ||
+        vfs_close(fd) != 0 ||
+        fs_test_read_matches("/FSTEST/TRUNC.TXT", short_data,
+                             sizeof(short_data) - 1U) != 0) {
+        fs_test_fail("file truncation and overwrite failed");
+    }
+    if (fs_test_read_matches("/FSTEST/SMALL.TXT", small_data,
+                             sizeof(small_data) - 1U) != 0 ||
+        fs_test_read_matches("/FSTEST/LARGE.BIN", large_data,
+                             sizeof(large_data)) != 0 ||
+        fs_test_read_range("/FSTEST/LARGE.BIN", 496,
+                           large_data + 496, 64) != 0 ||
+        fs_test_read_matches("/FSTEST/NEST/NESTED.TXT", nested_data,
+                             sizeof(nested_data) - 1U) != 0) {
+        fs_test_fail("read-after-write comparison failed");
+    }
+    if (vfs_open("/FSTEST/MISSING.TXT", O_RDONLY) >= 0 ||
+        vfs_create("/FSTEST/SMALL.TXT") == 0 ||
+        vfs_unlink("/FSTEST/NEST") == 0 ||
+        vfs_unlink("/FSTEST") == 0) {
+        fs_test_fail("missing path or non-empty directory check failed");
+    }
+    if (vfs_unlink("/FSTEST/SPACER.BIN") != 0 ||
+        vfs_open("/FSTEST/SPACER.BIN", O_RDONLY) >= 0) {
+        fs_test_fail("file unlink failed");
+    }
+
+    if (vfs_create("/FSTEST/FILL.BIN") != 0 ||
+        (fd = vfs_open("/FSTEST/FILL.BIN", O_WRONLY)) < 0) {
+        fs_test_fail("volume-full test setup failed");
+    }
+    for (uint32_t i = 0; i < sizeof(sector_data); i++) {
+        sector_data[i] = (uint8_t)(i * 13U + 7U);
+    }
+    uint32_t bytes_written = 0;
+    for (;;) {
+        int32_t written = vfs_write(fd, sector_data, sizeof(sector_data));
+        if (written < 0) {
+            break;
+        }
+        if (written != (int32_t)sizeof(sector_data)) {
+            fs_test_fail("unexpected partial sector write");
+        }
+        bytes_written += (uint32_t)written;
+    }
+    int size_result = vfs_file_size(fd, &size);
+    if (bytes_written != 23U * sizeof(sector_data) ||
+        size_result != 0 || size != bytes_written) {
+        serial_write("[FAT16] volume fill bytes=");
+        serial_write_hex(bytes_written);
+        serial_write(" file size=");
+        serial_write_hex(size);
+        serial_write(" expected=");
+        serial_write_hex(23U * sizeof(sector_data));
+        serial_write("\n");
+        fs_test_fail("volume-full handling or cleanup failed");
+    }
+    if (vfs_close(fd) != 0 || vfs_unlink("/FSTEST/FILL.BIN") != 0) {
+        fs_test_fail("volume-full handling or cleanup failed");
+    }
+    serial_write("[FAT16] Volume full handled without corruption\n");
+    if (fs_test_write_path("/FSTEST/RECOVER.BIN", sector_data,
+                           sizeof(sector_data)) != 0 ||
+        vfs_unlink("/FSTEST/RECOVER.BIN") != 0) {
+        fs_test_fail("freed cluster was not reusable");
+    }
+    serial_write("[FAT16] Cluster reclamation verified\n");
+
+    serial_write("[FAT16] Write phase completed\n");
+    serial_write("[TEST] ALL PASS\n");
+    outb(0xF4, 0x10);
+    halt_kernel();
+}
+
+static void fs_test_verify_phase(void) {
+    static const uint8_t small_data[] = "GingerOS FAT16 persistence\n";
+    static const uint8_t nested_data[] = "Nested directory survived reboot\n";
+    static const uint8_t short_data[] = "short";
+    uint8_t large_data[3U * 512U + 37U];
+    fs_test_directory_context_t directory;
+
+    serial_write("[FAT16] Reboot verification started\n");
+    for (uint32_t i = 0; i < sizeof(large_data); i++) {
+        large_data[i] = (uint8_t)(i * 37U + 11U);
+    }
+    if (fs_test_read_matches("/FSTEST/SMALL.TXT", small_data,
+                             sizeof(small_data) - 1U) != 0) {
+        fs_test_fail("small file persistence mismatch");
+    }
+    serial_write("[FAT16] Small file persistence OK\n");
+    if (fs_test_read_matches("/FSTEST/LARGE.BIN", large_data,
+                             sizeof(large_data)) != 0 ||
+        fs_test_read_range("/FSTEST/LARGE.BIN", 496,
+                           large_data + 496, 64) != 0) {
+        fs_test_fail("multi-cluster file persistence mismatch");
+    }
+    serial_write("[FAT16] Multi-cluster persistence OK\n");
+    if (fs_test_read_matches("/FSTEST/NEST/NESTED.TXT", nested_data,
+                             sizeof(nested_data) - 1U) != 0 ||
+        fs_test_read_matches("/FSTEST/EMPTY.BIN", NULL, 0) != 0 ||
+        fs_test_read_matches("/FSTEST/TRUNC.TXT", short_data,
+                             sizeof(short_data) - 1U) != 0) {
+        fs_test_fail("nested or truncated file persistence mismatch");
+    }
+    directory.name = "NEST";
+    directory.count = 0;
+    directory.found = 0;
+    if (vfs_list("/FSTEST", fs_test_directory_entry, &directory) != 0 ||
+        !directory.found ||
+        vfs_open("/FSTEST/SPACER.BIN", O_RDONLY) >= 0 ||
+        vfs_open("/FSTEST/FILL.BIN", O_RDONLY) >= 0 ||
+        vfs_open("/FSTEST/RECOVER.BIN", O_RDONLY) >= 0) {
+        fs_test_fail("directory or deletion state did not persist");
+    }
+    serial_write("[VFS] Nested directory persistence OK\n");
+    serial_write("[FAT16] Persistence tests passed\n");
+    serial_write("[TEST] ALL PASS\n");
+    outb(0xF4, 0x10);
+    halt_kernel();
 }
 
 static void ring3_test_monitor(void) {
@@ -560,6 +880,9 @@ static void ring3_test_monitor(void) {
 
 void kernel_main(uint32_t magic, uint32_t mb_info_addr) {
     int selftest_mode = has_selftest_argument(mb_info_addr);
+    int fs_write_test = has_boot_argument(mb_info_addr, "fat16-write-test");
+    int fs_verify_test = has_boot_argument(mb_info_addr, "fat16-verify-test");
+    int filesystem_mounted = 0;
 
     __asm__ volatile ("cli");
     vga_clear(0x07);
@@ -637,6 +960,7 @@ void kernel_main(uint32_t magic, uint32_t mb_info_addr) {
     }
     vfs_node_t* root = fat_mount();
     if (root != NULL && vfs_mount_root(root) == 0) {
+        filesystem_mounted = 1;
         log_msg("[FAT16] Root filesystem mounted\n", 0x0A);
     } else {
         log_msg("[FAT16] Mount unavailable; shell remains active\n", 0x0E);
@@ -662,7 +986,17 @@ void kernel_main(uint32_t magic, uint32_t mb_info_addr) {
         halt_kernel();
     }
 
-    if (selftest_mode) {
+    if (fs_write_test && fs_verify_test) {
+        fs_test_fail("conflicting filesystem test boot arguments");
+    } else if (fs_write_test || fs_verify_test) {
+        if (!filesystem_mounted) {
+            fs_test_fail("FAT16 test volume did not mount");
+        }
+        if (fs_write_test) {
+            fs_test_write_phase();
+        }
+        fs_test_verify_phase();
+    } else if (selftest_mode) {
         ring3_user_task_ids[0] = task_create_user(
             ring3_syscall_test_start,
             (size_t)(ring3_syscall_test_end - ring3_syscall_test_start),

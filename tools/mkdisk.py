@@ -34,10 +34,25 @@ def cluster_lba(cluster):
 
 
 def main():
-    if len(sys.argv) != 2:
-        raise SystemExit("usage: mkdisk.py OUTPUT_IMAGE")
+    global TOTAL_SECTORS, SECTORS_PER_CLUSTER, FAT_SECTORS
+    global ROOT_SECTORS, ROOT_START, DATA_START, CLUSTER_SIZE
 
-    image_path = sys.argv[1]
+    fs_test = len(sys.argv) == 3 and sys.argv[1] == "--fs-test"
+    if len(sys.argv) != 2 and not fs_test:
+        raise SystemExit(
+            "usage: mkdisk.py [--fs-test] OUTPUT_IMAGE"
+        )
+
+    image_path = sys.argv[2] if fs_test else sys.argv[1]
+    if fs_test:
+        TOTAL_SECTORS = 4152
+        SECTORS_PER_CLUSTER = 1
+        FAT_SECTORS = 17
+    ROOT_SECTORS = ROOT_ENTRIES * 32 // SECTOR_SIZE
+    ROOT_START = RESERVED_SECTORS + FAT_COUNT * FAT_SECTORS
+    DATA_START = ROOT_START + ROOT_SECTORS
+    CLUSTER_SIZE = SECTOR_SIZE * SECTORS_PER_CLUSTER
+
     os.makedirs(os.path.dirname(image_path) or ".", exist_ok=True)
     image = bytearray(TOTAL_SECTORS * SECTOR_SIZE)
     boot = memoryview(image)[:SECTOR_SIZE]
@@ -56,11 +71,24 @@ def main():
     boot[510:512] = b"\x55\xAA"
 
     fat = bytearray(FAT_SECTORS * SECTOR_SIZE)
-    struct.pack_into("<HHHHHH", fat, 0, 0xFFF8, 0xFFFF,
-                     0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF)
+    struct.pack_into("<HH", fat, 0, 0xFFF8, 0xFFFF)
+    if fs_test:
+        data_start = ROOT_START + ROOT_SECTORS
+        cluster_count = (TOTAL_SECTORS - data_start) // SECTORS_PER_CLUSTER
+        for cluster in range(2 + 32, cluster_count + 2):
+            struct.pack_into("<H", fat, cluster * 2, 0xFFFF)
+    else:
+        struct.pack_into("<HHHH", fat, 4, 0xFFFF, 0xFFFF,
+                         0xFFFF, 0xFFFF)
     for copy in range(FAT_COUNT):
         start = (FAT_START + copy * FAT_SECTORS) * SECTOR_SIZE
         image[start:start + len(fat)] = fat
+
+    if fs_test:
+        with open(image_path, "wb") as disk:
+            disk.write(image)
+        print(f"Created {image_path} ({len(image)} bytes, FAT16 test volume)")
+        return
 
     hello = b"Hello from the MyOS FAT16 disk!\n"
     hello_entry = directory_entry(b"HELLO   TXT", 0x20, 2, len(hello))

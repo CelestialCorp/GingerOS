@@ -42,6 +42,20 @@ static void shell_write(const char* text) {
     shell_write_bytes(text, length);
 }
 
+static int shell_vfs_write_all(int fd, const void* data, uint32_t length) {
+    const uint8_t* bytes = (const uint8_t*)data;
+    uint32_t offset = 0;
+
+    while (offset < length) {
+        int32_t written = vfs_write(fd, bytes + offset, length - offset);
+        if (written <= 0) {
+            return -1;
+        }
+        offset += (uint32_t)written;
+    }
+    return 0;
+}
+
 static void shell_write_uint(uint32_t value) {
     char digits[10];
     size_t count = 0;
@@ -286,30 +300,43 @@ static void command_echo(char* const arguments[], size_t count) {
         }
         char resolved[VFS_NAME_MAX];
         shell_resolve_path(arguments[redirect + 1U], resolved);
-        int fd = vfs_open(resolved, O_WRONLY);
+        int fd = vfs_open(resolved, O_WRONLY | O_TRUNC);
         if (fd < 0) {
             if (vfs_create(resolved) != 0) {
                 shell_write("echo: cannot create file\n");
                 return;
             }
-            fd = vfs_open(resolved, O_WRONLY);
+            fd = vfs_open(resolved, O_WRONLY | O_TRUNC);
         }
         if (fd < 0) {
             shell_write("echo: cannot create file\n");
             return;
         }
+        int write_failed = 0;
         for (size_t i = 1; i < redirect; i++) {
             if (i != 1) {
-                (void)vfs_write(fd, " ", 1);
+                if (shell_vfs_write_all(fd, " ", 1) != 0) {
+                    write_failed = 1;
+                    break;
+                }
             }
             size_t length = 0;
             while (arguments[i][length] != '\0') {
                 length++;
             }
-            (void)vfs_write(fd, arguments[i], (uint32_t)length);
+            if (shell_vfs_write_all(fd, arguments[i],
+                                    (uint32_t)length) != 0) {
+                write_failed = 1;
+                break;
+            }
         }
-        (void)vfs_write(fd, "\n", 1);
+        if (!write_failed && shell_vfs_write_all(fd, "\n", 1) != 0) {
+            write_failed = 1;
+        }
         (void)vfs_close(fd);
+        if (write_failed) {
+            shell_write("echo: write failed\n");
+        }
         return;
     }
 
@@ -355,27 +382,38 @@ static void command_write(const char* path, char* const arguments[],
     char resolved[VFS_NAME_MAX];
     int fd;
     shell_resolve_path(path, resolved);
-    fd = vfs_open(resolved, O_WRONLY);
+    fd = vfs_open(resolved, O_WRONLY | O_TRUNC);
     if (fd < 0) {
         if (vfs_create(resolved) != 0 ||
-            (fd = vfs_open(resolved, O_WRONLY)) < 0) {
+            (fd = vfs_open(resolved, O_WRONLY | O_TRUNC)) < 0) {
             shell_write("write: cannot create file\n");
             return;
         }
     }
+    int write_failed = 0;
     for (size_t i = 2; i < count; i++) {
         size_t length = 0;
         if (i != 2) {
-            (void)vfs_write(fd, " ", 1);
+            if (shell_vfs_write_all(fd, " ", 1) != 0) {
+                write_failed = 1;
+                break;
+            }
         }
         while (arguments[i][length] != '\0') {
             length++;
         }
         if (length != 0) {
-            (void)vfs_write(fd, arguments[i], (uint32_t)length);
+            if (shell_vfs_write_all(fd, arguments[i],
+                                    (uint32_t)length) != 0) {
+                write_failed = 1;
+                break;
+            }
         }
     }
     (void)vfs_close(fd);
+    if (write_failed) {
+        shell_write("write: disk write failed\n");
+    }
 }
 
 static void command_mkdir(const char* path) {

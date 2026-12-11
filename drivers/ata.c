@@ -115,6 +115,8 @@ int ata_init(void) {
 }
 
 int ata_read_sectors(uint32_t lba, uint8_t count, uint8_t* buf) {
+    uint8_t status;
+
     if (!ata_validate_range(lba, count, buf) ||
         ata_wait_not_busy(NULL) != 0) {
         return -1;
@@ -142,6 +144,11 @@ int ata_read_sectors(uint32_t lba, uint8_t count, uint8_t* buf) {
         ata_delay_400ns();
     }
 
+    if (ata_wait_not_busy(&status) != 0 ||
+        (status & (ATA_STATUS_ERR | ATA_STATUS_DF)) != 0) {
+        (void)inb(ATA_ERROR);
+        return -1;
+    }
     return 0;
 }
 
