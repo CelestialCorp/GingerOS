@@ -31,4 +31,11 @@
 [SCHED] Ring 3 yield return verified
 [TASK] Ring 3 exit and resource teardown OK
 [PMM] Ring 3 frame reclamation OK
+[PIT] Timer interrupts verified
+[SCHED] Preemption without yield verified
+[SCHED] Task A progress verified
+[SCHED] Task B progress verified
+[SCHED] Context preservation verified
+[SCHED] context switches=0x0000000C timer preemptions=0x00000007 voluntary switches=0x00000003
+[SCHED] Stress test passed
 [TEST] ALL PASS
