@@ -65,6 +65,35 @@ static int fat_cluster_valid(const fat_fs_t* fs, uint32_t cluster) {
     return cluster >= 2U && cluster < fs->cluster_count + 2U;
 }
 
+static int fat_read_fat_value(fat_fs_t* fs, uint32_t cluster,
+                              uint16_t* value_out) {
+    uint8_t sector[FAT_SECTOR_SIZE];
+    uint32_t fat_offset = cluster * 2U;
+    uint32_t sector_offset = fat_offset / FAT_SECTOR_SIZE;
+    uint32_t byte_offset = fat_offset % FAT_SECTOR_SIZE;
+    uint16_t value = 0;
+
+    if (!fat_cluster_valid(fs, cluster) || value_out == NULL ||
+        sector_offset >= fs->fat_sectors || fs->number_of_fats == 0) {
+        return -1;
+    }
+    for (uint32_t copy = 0; copy < fs->number_of_fats; copy++) {
+        uint32_t lba = fs->fat_start +
+                       copy * fs->fat_sectors + sector_offset;
+        if (ata_read_sectors(lba, 1, sector) != 0) {
+            return -1;
+        }
+        uint16_t copy_value = read_u16(&sector[byte_offset]);
+        if (copy == 0) {
+            value = copy_value;
+        } else if (copy_value != value) {
+            return -1;
+        }
+    }
+    *value_out = value;
+    return 0;
+}
+
 static uint32_t fat_clusters_for_size(uint32_t size, uint32_t cluster_size) {
     return size / cluster_size + (size % cluster_size != 0 ? 1U : 0U);
 }
@@ -147,17 +176,12 @@ static int names_match_83(const uint8_t entry_name[11],
 
 static int fat_next_cluster(fat_fs_t* fs, uint32_t cluster,
                             uint32_t* next_cluster) {
-    uint8_t sector[FAT_SECTOR_SIZE];
-    uint32_t fat_offset = cluster * 2U;
-    uint32_t sector_offset = fat_offset / FAT_SECTOR_SIZE;
-    uint32_t byte_offset = fat_offset % FAT_SECTOR_SIZE;
+    uint16_t value;
 
-    if (!fat_cluster_valid(fs, cluster) || next_cluster == NULL ||
-        sector_offset >= fs->fat_sectors ||
-        ata_read_sectors(fs->fat_start + sector_offset, 1, sector) != 0) {
+    if (next_cluster == NULL ||
+        fat_read_fat_value(fs, cluster, &value) != 0) {
         return -1;
     }
-    uint16_t value = read_u16(&sector[byte_offset]);
     if (value >= FAT16_EOC) {
         *next_cluster = value;
         return 0;
@@ -173,35 +197,66 @@ static int fat_next_cluster(fat_fs_t* fs, uint32_t cluster,
 
 static int fat_write_fat_value(fat_fs_t* fs, uint32_t cluster,
                                uint16_t value) {
-    uint8_t sector[FAT_SECTOR_SIZE];
     uint32_t fat_offset = cluster * 2U;
     uint32_t sector_offset = fat_offset / FAT_SECTOR_SIZE;
     uint32_t byte_offset = fat_offset % FAT_SECTOR_SIZE;
-
-    uint16_t old_value;
+    size_t sectors_size;
+    uint8_t* sectors;
+    uint16_t old_value = 0;
+    int write_failed = 0;
 
     if (!fat_cluster_valid(fs, cluster) ||
-        sector_offset >= fs->fat_sectors ||
-        ata_read_sectors(fs->fat_start + sector_offset, 1, sector) != 0) {
+        sector_offset >= fs->fat_sectors || fs->number_of_fats == 0) {
         return -1;
     }
-    old_value = read_u16(&sector[byte_offset]);
-    write_u16(&sector[byte_offset], value);
+    sectors_size = (size_t)fs->number_of_fats * FAT_SECTOR_SIZE;
+    sectors = (uint8_t*)kmalloc(sectors_size);
+    if (sectors == NULL) {
+        return -1;
+    }
     for (uint32_t copy = 0; copy < fs->number_of_fats; copy++) {
-        if (ata_write_sectors(fs->fat_start +
-                              copy * fs->fat_sectors + sector_offset,
-                              1, sector) != 0) {
-            write_u16(&sector[byte_offset], old_value);
-            for (uint32_t rollback = 0; rollback < fs->number_of_fats;
-                 rollback++) {
-                (void)ata_write_sectors(
-                    fs->fat_start + rollback * fs->fat_sectors +
-                        sector_offset,
-                    1, sector);
-            }
+        uint8_t* copy_sector = &sectors[copy * FAT_SECTOR_SIZE];
+        uint32_t lba = fs->fat_start +
+                       copy * fs->fat_sectors + sector_offset;
+        if (ata_read_sectors(lba, 1, copy_sector) != 0) {
+            kfree(sectors);
             return -1;
         }
+        uint16_t copy_value = read_u16(&copy_sector[byte_offset]);
+        if (copy == 0) {
+            old_value = copy_value;
+        } else if (copy_value != old_value) {
+            kfree(sectors);
+            return -1;
+        }
+        write_u16(&copy_sector[byte_offset], value);
     }
+    for (uint32_t copy = 0; copy < fs->number_of_fats; copy++) {
+        uint32_t lba = fs->fat_start +
+                       copy * fs->fat_sectors + sector_offset;
+        if (ata_write_sectors(lba, 1,
+                              &sectors[copy * FAT_SECTOR_SIZE]) != 0) {
+            write_failed = 1;
+            break;
+        }
+    }
+    if (write_failed) {
+        for (uint32_t copy = 0; copy < fs->number_of_fats; copy++) {
+            write_u16(&sectors[copy * FAT_SECTOR_SIZE + byte_offset],
+                      old_value);
+        }
+        for (uint32_t copy = 0; copy < fs->number_of_fats; copy++) {
+            uint32_t lba = fs->fat_start +
+                           copy * fs->fat_sectors + sector_offset;
+            if (ata_write_sectors(lba, 1,
+                                  &sectors[copy * FAT_SECTOR_SIZE]) != 0) {
+                write_failed = 1;
+            }
+        }
+        kfree(sectors);
+        return -1;
+    }
+    kfree(sectors);
     if (value == 0 && cluster < fs->next_free_cluster) {
         fs->next_free_cluster = cluster;
     }
@@ -1175,13 +1230,278 @@ static int fat_mkdir(vfs_node_t* node, const char* name) {
     return 0;
 }
 
+static int fat_collect_chain(fat_fs_t* fs, uint32_t first_cluster,
+                             uint32_t** clusters_out,
+                             uint32_t* length_out,
+                             uint16_t* end_marker_out) {
+    uint32_t length;
+    uint32_t tail;
+    uint32_t* clusters;
+    uint32_t current;
+
+    if (clusters_out == NULL || length_out == NULL ||
+        end_marker_out == NULL) {
+        return -1;
+    }
+    *clusters_out = NULL;
+    *length_out = 0;
+    *end_marker_out = 0;
+    if (first_cluster == 0) {
+        return 0;
+    }
+    if (fat_chain_length(fs, first_cluster, &length, &tail) != 0) {
+        return -1;
+    }
+    clusters = (uint32_t*)kmalloc((size_t)length * sizeof(*clusters));
+    if (clusters == NULL) {
+        return -1;
+    }
+
+    current = first_cluster;
+    for (uint32_t i = 0; i < length; i++) {
+        uint32_t next;
+        if (!fat_cluster_valid(fs, current) ||
+            fat_next_cluster(fs, current, &next) != 0) {
+            kfree(clusters);
+            return -1;
+        }
+        clusters[i] = current;
+        if (i + 1U == length) {
+            if (next < FAT16_EOC) {
+                kfree(clusters);
+                return -1;
+            }
+            *end_marker_out = (uint16_t)next;
+        } else {
+            if (next >= FAT16_EOC) {
+                kfree(clusters);
+                return -1;
+            }
+            current = next;
+        }
+    }
+    *clusters_out = clusters;
+    *length_out = length;
+    return 0;
+}
+
+static int fat_chain_overlaps(fat_fs_t* fs, uint32_t first_cluster,
+                              uint32_t length,
+                              const uint8_t* target_clusters) {
+    uint32_t cluster = first_cluster;
+
+    for (uint32_t i = 0; i < length; i++) {
+        uint32_t next;
+        if (!fat_cluster_valid(fs, cluster) ||
+            target_clusters[cluster - 2U] != 0 ||
+            fat_next_cluster(fs, cluster, &next) != 0) {
+            return -1;
+        }
+        cluster = next;
+    }
+    return 0;
+}
+
+static int fat_check_directory_owners(
+    fat_fs_t* fs, fat_node_info_t* directory,
+    const uint8_t* target_clusters, uint8_t* seen_directories,
+    uint32_t* pending_directories, uint32_t* pending_count,
+    const fat_node_info_t* skip_parent, uint32_t skip_lba,
+    uint32_t skip_offset) {
+    uint8_t sector[FAT_SECTOR_SIZE];
+    uint32_t cluster = directory->first_cluster;
+    uint32_t chain_length = 0;
+    uint32_t tail = 0;
+
+    if (!directory->is_root) {
+        if (fat_chain_length(fs, cluster, &chain_length, &tail) != 0) {
+            return -1;
+        }
+        for (uint32_t i = 0; i < chain_length; i++) {
+            if (!fat_cluster_valid(fs, cluster) ||
+                target_clusters[cluster - 2U] != 0 ||
+                seen_directories[cluster - 2U] != 0) {
+                return -1;
+            }
+            seen_directories[cluster - 2U] = 1;
+            if (i + 1U < chain_length) {
+                uint32_t next;
+                if (fat_next_cluster(fs, cluster, &next) != 0 ||
+                    next >= FAT16_EOC) {
+                    return -1;
+                }
+                cluster = next;
+            }
+        }
+        cluster = directory->first_cluster;
+    }
+
+    for (uint32_t cluster_index = 0;
+         directory->is_root || cluster_index < chain_length;
+         cluster_index++) {
+        uint32_t cluster_lba;
+        uint32_t sectors;
+
+        if (directory->is_root) {
+            if (cluster_index >= fs->root_dir_sectors) {
+                break;
+            }
+            cluster_lba = fs->root_start + cluster_index;
+            sectors = 1;
+        } else {
+            cluster_lba = fat_cluster_lba(fs, cluster);
+            sectors = fs->sectors_per_cluster;
+        }
+
+        for (uint32_t s = 0; s < sectors; s++) {
+            uint32_t lba = cluster_lba + s;
+            if (ata_read_sectors(lba, 1, sector) != 0) {
+                return -1;
+            }
+            for (uint32_t offset = 0; offset < FAT_SECTOR_SIZE;
+                 offset += 32U) {
+                uint8_t* entry = &sector[offset];
+                uint32_t first;
+
+                if (entry[0] == 0) {
+                    return 0;
+                }
+                if (!entry_is_valid(entry) ||
+                    (directory->is_root == skip_parent->is_root &&
+                     directory->first_cluster ==
+                         skip_parent->first_cluster &&
+                     lba == skip_lba && offset == skip_offset)) {
+                    continue;
+                }
+                first = read_u16(&entry[26]);
+                if ((entry[11] & 0x10U) != 0) {
+                    if (!fat_cluster_valid(fs, first) ||
+                        *pending_count >= fs->cluster_count) {
+                        return -1;
+                    }
+                    pending_directories[(*pending_count)++] = first;
+                } else if (first == 0) {
+                    if (read_u32(&entry[28]) != 0) {
+                        return -1;
+                    }
+                } else {
+                    uint32_t file_length;
+                    uint32_t file_tail;
+                    if (fat_chain_length(fs, first, &file_length,
+                                         &file_tail) != 0 ||
+                        file_length < fat_clusters_for_size(
+                            read_u32(&entry[28]),
+                            (uint32_t)fs->sectors_per_cluster *
+                                FAT_SECTOR_SIZE) ||
+                        fat_chain_overlaps(fs, first, file_length,
+                                           target_clusters) != 0) {
+                        return -1;
+                    }
+                }
+            }
+        }
+
+        if (!directory->is_root && cluster_index + 1U < chain_length) {
+            uint32_t next;
+            if (fat_next_cluster(fs, cluster, &next) != 0 ||
+                next >= FAT16_EOC) {
+                return -1;
+            }
+            cluster = next;
+        }
+    }
+    return 0;
+}
+
+static int fat_chain_has_no_other_owners(
+    fat_fs_t* fs, const uint32_t* chain, uint32_t chain_length,
+    const fat_node_info_t* skip_parent, uint32_t skip_lba,
+    uint32_t skip_offset) {
+    uint8_t* target_clusters = NULL;
+    uint8_t* seen_directories = NULL;
+    uint32_t* pending_directories = NULL;
+    uint32_t pending_count = 0;
+    uint32_t pending_index = 0;
+    fat_node_info_t directory;
+    int result = -1;
+
+    if (chain_length == 0) {
+        return 0;
+    }
+    target_clusters = (uint8_t*)kzalloc(fs->cluster_count);
+    seen_directories = (uint8_t*)kzalloc(fs->cluster_count);
+    pending_directories = (uint32_t*)kmalloc(
+        (size_t)fs->cluster_count * sizeof(*pending_directories));
+    if (target_clusters == NULL || seen_directories == NULL ||
+        pending_directories == NULL) {
+        goto cleanup;
+    }
+    for (uint32_t i = 0; i < chain_length; i++) {
+        target_clusters[chain[i] - 2U] = 1;
+    }
+
+    directory.fs = fs;
+    directory.first_cluster = 0;
+    directory.is_root = 1;
+    directory.parent_cluster = 0;
+    directory.parent_is_root = 1;
+    if (fat_check_directory_owners(
+            fs, &directory, target_clusters, seen_directories,
+            pending_directories, &pending_count, skip_parent, skip_lba,
+            skip_offset) != 0) {
+        goto cleanup;
+    }
+    while (pending_index < pending_count) {
+        directory.first_cluster = pending_directories[pending_index++];
+        directory.is_root = 0;
+        if (fat_check_directory_owners(
+                fs, &directory, target_clusters, seen_directories,
+                pending_directories, &pending_count, skip_parent,
+                skip_lba, skip_offset) != 0) {
+            goto cleanup;
+        }
+    }
+    result = 0;
+
+cleanup:
+    kfree(pending_directories);
+    kfree(seen_directories);
+    kfree(target_clusters);
+    return result;
+}
+
+static int fat_restore_chain(fat_fs_t* fs, const uint32_t* chain,
+                             uint32_t chain_length, uint16_t end_marker,
+                             uint32_t restore_count) {
+    int result = 0;
+
+    if (restore_count > chain_length) {
+        restore_count = chain_length;
+    }
+    for (uint32_t i = 0; i < restore_count; i++) {
+        uint16_t next = i + 1U < chain_length
+                            ? (uint16_t)chain[i + 1U]
+                            : end_marker;
+        if (fat_write_fat_value(fs, chain[i], next) != 0) {
+            result = -1;
+        }
+    }
+    return result;
+}
+
 static int fat_unlink(vfs_node_t* node, const char* name) {
     fat_node_info_t* info = (fat_node_info_t*)node->fs_private;
     fat_fs_t* fs = info->fs;
     uint32_t lba;
     uint32_t offset;
+    uint32_t cluster;
+    uint32_t chain_length;
+    uint32_t* chain = NULL;
+    uint16_t end_marker;
     uint8_t entry[32];
     uint8_t sector[FAT_SECTOR_SIZE];
+    uint8_t original_sector[FAT_SECTOR_SIZE];
+    int result = -1;
 
     if (fat_find_entry_location(info, name, &lba, &offset, entry) != 1) {
         return -1;
@@ -1200,15 +1520,55 @@ static int fat_unlink(vfs_node_t* node, const char* name) {
             return -1;
         }
     }
-    uint32_t cluster = read_u16(&entry[26]);
-    if (ata_read_sectors(lba, 1, sector) != 0) {
+
+    cluster = read_u16(&entry[26]);
+    if (fat_collect_chain(fs, cluster, &chain, &chain_length,
+                          &end_marker) != 0) {
+        kfree(chain);
         return -1;
+    }
+    if (((entry[11] & 0x10U) != 0 && chain_length == 0) ||
+        ((entry[11] & 0x10U) == 0 &&
+         (chain_length < fat_clusters_for_size(
+                             read_u32(&entry[28]),
+                             (uint32_t)fs->sectors_per_cluster *
+                                 FAT_SECTOR_SIZE) ||
+          (cluster == 0 && read_u32(&entry[28]) != 0))) ||
+        fat_chain_has_no_other_owners(fs, chain, chain_length, info, lba,
+                                      offset) != 0) {
+        kfree(chain);
+        return -1;
+    }
+    if (ata_read_sectors(lba, 1, sector) != 0) {
+        kfree(chain);
+        return -1;
+    }
+    for (uint32_t i = 0; i < 32U; i++) {
+        if (sector[offset + i] != entry[i]) {
+            kfree(chain);
+            return -1;
+        }
+        original_sector[offset + i] = sector[offset + i];
+    }
+    for (uint32_t i = 0; i < chain_length; i++) {
+        if (fat_write_fat_value(fs, chain[i], 0) != 0) {
+            (void)fat_restore_chain(fs, chain, chain_length, end_marker,
+                                    i + 1U);
+            kfree(chain);
+            return -1;
+        }
     }
     sector[offset] = 0xE5;
     if (ata_write_sectors(lba, 1, sector) != 0) {
+        (void)ata_write_sectors(lba, 1, original_sector);
+        (void)fat_restore_chain(fs, chain, chain_length, end_marker,
+                                chain_length);
+        kfree(chain);
         return -1;
     }
-    return cluster == 0 ? 0 : fat_free_chain(fs, cluster);
+    result = 0;
+    kfree(chain);
+    return result;
 }
 
 static void fat_release(vfs_node_t* node) {

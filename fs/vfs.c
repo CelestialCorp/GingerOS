@@ -8,6 +8,7 @@ typedef struct {
     uint32_t offset;
     int flags;
     int used;
+    int reserved;
 } vfs_file_t;
 
 static vfs_node_t* root_node;
@@ -17,6 +18,14 @@ static void release_node(vfs_node_t* node) {
     if (node != NULL && node != root_node && node->release != NULL) {
         node->release(node);
     }
+}
+
+static void release_file_slot(vfs_file_t* file) {
+    file->node = NULL;
+    file->offset = 0;
+    file->flags = O_RDONLY;
+    file->used = 0;
+    file->reserved = 0;
 }
 
 static vfs_node_t* resolve_path(const char* path) {
@@ -78,6 +87,7 @@ int vfs_init(void) {
         open_files[i].offset = 0;
         open_files[i].flags = O_RDONLY;
         open_files[i].used = 0;
+        open_files[i].reserved = 0;
     }
     return 0;
 }
@@ -93,6 +103,7 @@ int vfs_mount_root(vfs_node_t* root) {
 
 int vfs_open(const char* path, int flags) {
     vfs_node_t* node;
+    vfs_file_t* file = NULL;
     int access_mode = flags & O_ACCMODE;
 
     if ((flags & ~(O_ACCMODE | O_TRUNC)) != 0 ||
@@ -101,28 +112,35 @@ int vfs_open(const char* path, int flags) {
         return -1;
     }
 
+    for (size_t i = 0; i < VFS_MAX_FILES; i++) {
+        if (!open_files[i].used && !open_files[i].reserved) {
+            file = &open_files[i];
+            file->reserved = 1;
+            break;
+        }
+    }
+    if (file == NULL) {
+        return -1;
+    }
+
     node = resolve_path(path);
     if (node == NULL) {
+        release_file_slot(file);
         return -1;
     }
     if ((flags & O_TRUNC) != 0 &&
         (node->truncate == NULL || node->truncate(node, 0) != 0)) {
         release_node(node);
+        release_file_slot(file);
         return -1;
     }
 
-    for (size_t i = 0; i < VFS_MAX_FILES; i++) {
-        if (!open_files[i].used) {
-            open_files[i].node = node;
-            open_files[i].offset = 0;
-            open_files[i].flags = access_mode;
-            open_files[i].used = 1;
-            return (int)i;
-        }
-    }
-
-    release_node(node);
-    return -1;
+    file->node = node;
+    file->offset = 0;
+    file->flags = access_mode;
+    file->used = 1;
+    file->reserved = 0;
+    return (int)(file - open_files);
 }
 
 int32_t vfs_read(int fd, void* buffer, uint32_t length) {
@@ -175,10 +193,7 @@ int vfs_close(int fd) {
     }
 
     release_node(open_files[fd].node);
-    open_files[fd].node = NULL;
-    open_files[fd].offset = 0;
-    open_files[fd].flags = O_RDONLY;
-    open_files[fd].used = 0;
+    release_file_slot(&open_files[fd]);
     return 0;
 }
 
