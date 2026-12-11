@@ -26,6 +26,8 @@ for marker in \
     "[HEAP] kmalloc/kzalloc/kfree test OK" \
     "[TEST] Ring 3 user tasks created" \
     "[RING3] write/ticks/yield/validation OK" \
+    "[RING3-SCHED] Task A PIT preemption OK" \
+    "[RING3-SCHED] Task B PIT preemption OK" \
     "[PIT] Timer interrupts verified" \
     "[SCHED] Preemption without yield verified" \
     "[SCHED] Task A progress verified" \
@@ -36,6 +38,7 @@ for marker in \
     "[PAGING] kernel supervisor fault trapped" \
     "[PAGING] user code write denied" \
     "[TSS] Ring 3 port I/O denied" \
+    "[SCHED] Ring 3 PIT preemption verified" \
     "[SCHED] Ring 3 yield return verified" \
     "[TASK] Ring 3 exit and resource teardown OK" \
     "[PMM] Ring 3 frame reclamation OK" \
@@ -48,7 +51,7 @@ do
     fi
 done
 
-if grep -Eq '\[TEST\].*FAIL|\[PANIC\]|PANIC:' "$log"; then
+if grep -Eq '\[(TEST|RING3-SCHED)\].*FAIL|\[PANIC\]|PANIC:' "$log"; then
     echo "Failure marker found in QEMU log: $log" >&2
     cat "$log"
     exit 1

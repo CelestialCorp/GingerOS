@@ -37,6 +37,7 @@ typedef struct task {
 typedef struct {
     uint32_t context_switches;
     uint32_t timer_preemptions;
+    uint32_t user_timer_preemptions;
     uint32_t voluntary_switches;
 } task_scheduler_stats_t;
 

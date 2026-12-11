@@ -156,6 +156,9 @@ static void schedule(enum schedule_source source) {
     scheduler_stats.context_switches++;
     if (timer_requested && previous_was_running) {
         scheduler_stats.timer_preemptions++;
+        if (previous->user_mode) {
+            scheduler_stats.user_timer_preemptions++;
+        }
     } else if (source == SCHEDULE_VOLUNTARY) {
         scheduler_stats.voluntary_switches++;
     }
@@ -213,6 +216,7 @@ int task_init(void) {
     timer_resched_pending = 0;
     scheduler_stats.context_switches = 0;
     scheduler_stats.timer_preemptions = 0;
+    scheduler_stats.user_timer_preemptions = 0;
     scheduler_stats.voluntary_switches = 0;
     scheduler_initialized = 1;
 

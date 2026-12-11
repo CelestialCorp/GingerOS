@@ -20,7 +20,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define RING3_SELFTEST_TASK_COUNT 4U
+#define RING3_SELFTEST_TASK_COUNT 6U
 #define RING3_SELFTEST_USER_DATA_FRAMES_PER_TASK 2U
 #define RING3_SELFTEST_ADDRESS_SPACE_FRAMES_PER_TASK 3U
 #define RING3_SELFTEST_FRAMES_PER_TASK \
@@ -181,8 +181,13 @@ extern const uint8_t ring3_code_write_fault_test_start[];
 extern const uint8_t ring3_code_write_fault_test_end[];
 extern const uint8_t ring3_io_fault_test_start[];
 extern const uint8_t ring3_io_fault_test_end[];
+extern const uint8_t ring3_pit_preempt_a_start[];
+extern const uint8_t ring3_pit_preempt_a_end[];
+extern const uint8_t ring3_pit_preempt_b_start[];
+extern const uint8_t ring3_pit_preempt_b_end[];
 
 static uint32_t ring3_expected_free_frames;
+static uint32_t ring3_user_preemptions_before;
 
 static volatile uint32_t pit_test_a_counter;
 static volatile uint32_t pit_test_b_counter;
@@ -438,12 +443,19 @@ static int has_selftest_argument(uint32_t mb_info_addr) {
 }
 
 static void ring3_test_monitor(void) {
+    task_scheduler_stats_t stats;
+    uint32_t user_timer_preemptions;
+
     while (task_user_reaped_count() < RING3_SELFTEST_TASK_COUNT) {
         task_yield();
     }
 
+    task_scheduler_stats(&stats);
+    user_timer_preemptions =
+        stats.user_timer_preemptions - ring3_user_preemptions_before;
     if (task_user_reaped_count() == RING3_SELFTEST_TASK_COUNT &&
         pmm_get_free_frames() == ring3_expected_free_frames &&
+        user_timer_preemptions >= 2U &&
         task_user_exception_count(14) == 2U &&
         task_user_exception_count(13) == 1U &&
         task_user_kernel_fault_count() == 1U &&
@@ -454,6 +466,9 @@ static void ring3_test_monitor(void) {
         serial_write("[PAGING] user code write denied\n");
         serial_write("[TSS] Ring 3 port I/O denied\n");
         serial_write("[SCHED] Ring 3 yield return verified\n");
+        serial_write("[SCHED] Ring 3 PIT preemption verified; user timer switches=");
+        serial_write_hex(user_timer_preemptions);
+        serial_write("\n");
         serial_write("[TASK] Ring 3 exit and resource teardown OK\n");
         serial_write("[PMM] Ring 3 frame reclamation OK\n");
         ring3_validation_ok = 1;
@@ -468,6 +483,8 @@ static void ring3_test_monitor(void) {
         serial_write_hex(task_user_exception_count(14));
         serial_write(" gp=");
         serial_write_hex(task_user_exception_count(13));
+        serial_write(" user timer switches=");
+        serial_write_hex(user_timer_preemptions);
         serial_write("\n");
         serial_write("[TEST] Ring 3 validation FAILED\n");
     }
@@ -615,6 +632,16 @@ void kernel_main(uint32_t magic, uint32_t mb_info_addr) {
                 (size_t)(ring3_io_fault_test_end -
                          ring3_io_fault_test_start),
                 PAGE_SIZE, "ring3-io-fault") == 0 ||
+            task_create_user(
+                ring3_pit_preempt_a_start,
+                (size_t)(ring3_pit_preempt_a_end -
+                         ring3_pit_preempt_a_start),
+                PAGE_SIZE, "ring3-pit-preempt-a") == 0 ||
+            task_create_user(
+                ring3_pit_preempt_b_start,
+                (size_t)(ring3_pit_preempt_b_end -
+                         ring3_pit_preempt_b_start),
+                PAGE_SIZE, "ring3-pit-preempt-b") == 0 ||
             task_create(ring3_test_monitor, 4096, "ring3-test-monitor") == 0 ||
             task_create(pit_test_a, 4096, "pit-test-a") == 0 ||
             task_create(pit_test_b, 4096, "pit-test-b") == 0 ||
@@ -625,6 +652,9 @@ void kernel_main(uint32_t magic, uint32_t mb_info_addr) {
         ring3_expected_free_frames =
             pmm_get_free_frames() + RING3_SELFTEST_TASK_COUNT *
                                         RING3_SELFTEST_FRAMES_PER_TASK;
+        task_scheduler_stats_t stats;
+        task_scheduler_stats(&stats);
+        ring3_user_preemptions_before = stats.user_timer_preemptions;
         serial_write("[TEST] Ring 3 user tasks created\n");
     } else if (task_create(worker_a, 4096, "worker_a") == 0 ||
                task_create(worker_b, 4096, "worker_b") == 0 ||

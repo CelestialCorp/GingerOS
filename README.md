@@ -88,6 +88,10 @@ Il percorso presente è **BIOS/Legacy**. Un bootloader UEFI autonomo non è incl
 
 Lo scheduler round-robin gestisce task kernel e task Ring 3 sperimentali. Il PIT richiede la rischedulazione attraverso IRQ0; il cambio di contesto è completato dal codice Assembly in `kernel/switch.s`.
 
+Quando IRQ0 interrompe codice in Ring 3, la CPU usa `TSS.esp0` per passare allo stack kernel del task e salva sullo stack il frame necessario al ritorno (`SS`, `ESP`, `EFLAGS`, `CS`, `EIP`). Lo stub IRQ salva inoltre registri generali e segment selector. Il dispatcher invia l'EOI, il tick PIT richiede la rischedulazione e lo scheduler, se trova un altro task pronto, salva lo stack kernel corrente, aggiorna `TSS.esp0` e carica il CR3 del task successivo. Il task sospeso riprende dallo stesso stack IRQ e ritorna al proprio contesto con `iret`. Lo stack kernel e il frame di ritorno restano quindi distinti per task; il cambio di address space non sostituisce la validazione delle pagine utente.
+
+Il contatore `user_timer_preemptions` distingue i cambi di contesto innescati dal PIT mentre il task interrotto è un task utente. I test QEMU verificano che due payload Ring 3 completino un carico a registri senza `SYS_YIELD`, conservino guardie nei registri attraverso le interruzioni, e che il contatore segnali almeno due cambi PIT da task utente. Questa copertura dimostra il percorso nell'emulatore, non costituisce una verifica su hardware fisico.
+
 L'interfaccia `int 0x80` utilizza `EAX` per il numero della system call e `EBX`, `ECX` ed `EDX` per gli argomenti. Le chiamate implementate sono:
 
 | Identificatore | Funzione |
@@ -97,7 +101,7 @@ L'interfaccia `int 0x80` utilizza `EAX` per il numero della system call e `EBX`,
 | `SYS_GET_TICKS` | Restituisce il contatore del PIT |
 | `SYS_EXIT` | Termina il task corrente |
 
-Il supporto Ring 3 è sperimentale: i test avviano piccoli payload Assembly inclusi nel repository. Non è presente un loader ELF per programmi generici e la preemption PIT dei task Ring 3 non è ancora dimostrata dalla suite corrente.
+Il supporto Ring 3 è sperimentale: i test avviano piccoli payload Assembly inclusi nel repository e la suite QEMU dimostra la preemption PIT con due task senza `SYS_YIELD`. Non è presente un loader ELF per programmi generici.
 
 ### Driver, storage e shell
 
@@ -123,8 +127,8 @@ Gli stati descrivono ciò che è presente nel codice e ciò che la suite QEMU è
 | VGA e COM1 | ✅ Implementato | Output testuale e diagnostica seriale |
 | Tastiera PS/2 | 🚧 Base implementata | Decodifica Scancode Set 1 limitata |
 | PMM, paging e heap | 🚧 Implementati | Test di base presenti; edge case da ampliare |
-| Scheduler e context switch kernel | 🚧 Implementati | Preemption PIT dei task kernel inclusa nei test |
-| Ring 3 e system call | 🚧 Sperimentale | Syscall, yield, exit e fault di protezione testati; niente loader ELF generale |
+| Scheduler e context switch kernel | 🚧 Implementati | Preemption PIT kernel e Ring 3 verificata nella suite QEMU |
+| Ring 3 e system call | 🚧 Sperimentale | Syscall, yield, exit, fault di protezione e preemption PIT testati; niente loader ELF generale |
 | ATA PIO | 🚧 Implementato per target previsto | Primary master IDE, LBA28 |
 | VFS e FAT16 | 🚧 Implementati | Funzioni di base; persistenza non coperta dalla suite automatica |
 | Shell | 🚧 Implementata | Kernel space, parser semplice |
@@ -138,6 +142,7 @@ Gli stati descrivono ciò che è presente nel codice e ciò che la suite QEMU è
 
 - Il paging attuale è i386 non-PAE: non offre il bit NX per marcare lo stack utente come non eseguibile.
 - Il codice Ring 3 è un'infrastruttura sperimentale e non include un loader ELF o un ambiente userspace generale.
+- La preemption Ring 3 è verificata con payload Assembly controllati in QEMU; il test non copre hardware fisico, carichi userspace generici o tutti i possibili interleaving di interrupt e system call.
 - Il driver ATA è limitato al percorso PIO LBA28 per il dispositivo IDE primary master previsto; non sono implementati AHCI o DMA.
 - FAT16 supporta nomi 8.3; non sono presenti FAT32 e Long File Names.
 - La shell opera in kernel space e il parsing degli argomenti è essenziale.
@@ -255,11 +260,15 @@ Lo script controlla l'exit status atteso di QEMU (`33`), la presenza dei marker 
 - syscall Ring 3, validazione dei buffer e ID syscall non valido;
 - fault per accesso utente alla memoria kernel, scrittura sulla pagina codice utente e I/O da Ring 3;
 - yield, exit e recupero dei frame dei task utente;
+- due task Ring 3 distinti eseguono ciascuno 50 milioni di iterazioni Assembly senza `SYS_YIELD`, controllano una guardia in `ESI` e il contatore esatto in `EDI`, stampano marker seriali separati e terminano;
+- il monitor controlla almeno due cambi di contesto PIT mentre era in esecuzione un task Ring 3, oltre al completamento/reaping dei sei task utente e al recupero dei frame;
 - interrupt PIT e preemption di due task kernel che non chiamano `yield()`;
 - preservazione di un valore in EBX e di una guardia sullo stack durante il context switch;
 - terminazione e reaping di 12 worker kernel in tre gruppi, con controlli sulle risorse heap/PMM.
 
-Il log viene scritto in `build/test-results.log` e non è versionato. La suite non verifica la preemption PIT di task Ring 3, la persistenza FAT16 dopo riavvio, la compatibilità con hardware fisico o tutti i casi limite del paging e delle system call. **Durante questo audit è stato esaminato il codice della suite, ma non è stata eseguita una nuova build o una nuova sessione QEMU:** non viene quindi dichiarato un nuovo esito di test.
+Il log viene scritto in `build/test-results.log` e non è versionato. Il runner richiede i marker di successo di entrambi i payload Ring 3 e del controllo sul contatore di preemption, oltre ai marker preesistenti; verifica anche l'exit status di QEMU e rifiuta marker di fallimento o panic.
+
+**Verifiche eseguite in questa sessione:** `make clean all` completato; `make test` completato con exit status QEMU 33 e `[TEST] ALL PASS`; `make test-qemu` completato con lo stesso esito. Le tre esecuzioni QEMU (`make test`, l'alias `make test-qemu` e la ripetizione finale di `make test`) hanno riportato rispettivamente `0x0000000E`, `0x0000000C` e `0x0000000D` in `user_timer_preemptions`; il log attuale è `build/test-results.log`. La build è stata possibile dopo aver installato nell'ambiente gli strumenti mancanti NASM e QEMU. Il test copre la preemption PIT Ring 3 in QEMU; non verifica persistenza FAT16 dopo riavvio, hardware fisico o tutti i casi limite del paging e delle system call.
 
 ### Debugging con GDB
 
@@ -384,10 +393,10 @@ La roadmap seguente è una sintesi delle lacune e delle priorità riportate nell
 
 | Priorità | Attività | Motivazione |
 |---|---|---|
-| Alta | Verificare preemption e lifecycle dei task Ring 3 | I test PIT correnti coprono task kernel; il percorso utente resta sperimentale |
+| Alta | Ampliare i test dei task Ring 3 | Estendere i casi oltre i payload Assembly e il percorso PIT/lifecycle già verificati in QEMU |
 | Alta | Ampliare i test delle system call | Aggiungere casi cross-page e ulteriori limiti dei buffer |
 | Alta | Consolidare FAT16 e VFS | Verificare lettura/scrittura, allocazione cluster, error handling e persistenza |
-| Alta | Consolidare i test automatici | Ampliare copertura paging e lifecycle e mantenere test ripetibili |
+| Alta | Ampliare la copertura dei test automatici | Aggiungere casi limite per paging, system call e lifecycle mantenendo test QEMU ripetibili |
 | Media | Unificare la gestione `panic()` | Rimuovere implementazioni duplicate e file non collegati dal build corrente |
 | Media | Migliorare la shell | Parser, gestione degli errori e separazione della logica |
 | Futura | FAT32, networking e GUI | Sottosistemi non presenti nel codice corrente |
