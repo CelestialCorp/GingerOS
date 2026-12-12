@@ -427,6 +427,16 @@ GingerOS/
 - `tools/`: generazione dell'immagine disco e orchestrazione dei test QEMU.
 - `.idea/` e `.build/`: metadati/configurazioni dell'ambiente di sviluppo; non costituiscono il sistema di build del kernel.
 
+### Esito dell'audit remoto (12 dicembre 2026)
+
+La revisione del branch `master` ha confermato che la documentazione delle funzionalità FAT16/VFS e delle tre fasi di `make test-fs` corrisponde alla struttura e agli script presenti nel repository. Sono emersi anche alcuni punti di manutenzione da tenere tracciati:
+
+- **File di panic duplicati e non inclusi nella build:** `kernel/panic.c` e `kernel/idt_panic_catch.c` contengono implementazioni quasi identiche di `panic()`; nessuno dei due compare nell'elenco degli oggetti `OBJS` del `Makefile`. Non fanno quindi parte del kernel collegato dalla build corrente. Prima di riutilizzarli, scegliere una sola implementazione e integrarla consapevolmente nel percorso attivo.
+- **Metadati IDE versionati:** `.idea/` e `.build/` sono presenti nell'albero Git e non sono esclusi dal `.gitignore`. È opportuno decidere esplicitamente se mantenerli condivisi o rimuoverli dal versionamento e ignorarli.
+- **Automazione e licenza:** non risultano workflow CI nella repository e non è presente un file `LICENSE`; l'assenza di una licenza è già segnalata nella sezione dedicata. I test sono attualmente orchestrati tramite i target Make e gli script locali.
+
+**Ambito della verifica:** questo audit è stato svolto leggendo i file, il `Makefile`, gli script di test e l'albero Git tramite GitHub. In questa revisione remota non è stata eseguita una nuova compilazione né avviata QEMU. I risultati di `make test` e `make test-fs` riportati sopra sono quelli documentati nella revisione precedente, non una nuova esecuzione del 12 dicembre 2026.
+
 ## Roadmap
 
 La roadmap seguente è una sintesi delle lacune e delle priorità riportate nella documentazione esistente e confermate dal codice. Non rappresenta una promessa di rilascio.
