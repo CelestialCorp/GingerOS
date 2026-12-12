@@ -296,15 +296,17 @@ static vfs_node_t* resolve_parent(const char* path, char name[VFS_NAME_MAX]) {
         return NULL;
     }
     {
-        size_t i = 0;
-        while (slash[i] != '\0' && i + 1U < VFS_NAME_MAX) {
-            name[i] = slash[i];
-            i++;
+        size_t length = 0;
+        while (slash[length] != '\0') {
+            if (length + 1U >= VFS_NAME_MAX) {
+                return NULL;
+            }
+            length++;
         }
-        name[i] = '\0';
-    }
-    if (name[0] == '\0') {
-        return NULL;
+        for (size_t i = 0; i < length; i++) {
+            name[i] = slash[i];
+        }
+        name[length] = '\0';
     }
 
     return resolve_path(parent_path);
