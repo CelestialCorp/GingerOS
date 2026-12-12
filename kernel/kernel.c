@@ -673,6 +673,8 @@ static void fs_test_write_phase(void) {
     uint8_t victim_data[512];
     uint8_t keeper_data[512];
     uint8_t trunc_data[600];
+    char overlong_path[sizeof("/FSTEST/") + VFS_NAME_MAX];
+    static const char overlong_prefix[] = "/FSTEST/";
     fs_test_directory_context_t directory;
     uint32_t size = 0;
     uint32_t fill_cluster;
@@ -685,6 +687,19 @@ static void fs_test_write_phase(void) {
     if (vfs_create("/FSTEST/EMPTY.BIN") != 0) {
         fs_test_fail("empty file creation failed");
     }
+    for (size_t i = 0; i < sizeof(overlong_prefix) - 1U; i++) {
+        overlong_path[i] = overlong_prefix[i];
+    }
+    for (size_t i = 0; i < VFS_NAME_MAX; i++) {
+        overlong_path[sizeof(overlong_prefix) - 1U + i] = 'A';
+    }
+    overlong_path[sizeof(overlong_prefix) - 1U + VFS_NAME_MAX] = '\0';
+    if (vfs_create(overlong_path) == 0 ||
+        vfs_mkdir(overlong_path) == 0 ||
+        vfs_unlink(overlong_path) == 0) {
+        fs_test_fail("VFS accepted an overlong final path component");
+    }
+    serial_write("[VFS] Overlong final path components rejected\n");
     fd = vfs_open("/FSTEST/EMPTY.BIN", O_RDONLY);
     if (fd < 0 || vfs_file_size(fd, &size) != 0 || size != 0 ||
         vfs_read(fd, sector_data, 1) != 0) {
