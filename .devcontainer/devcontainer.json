@@ -1,0 +1,15 @@
+{
+  "name": "GingerOS Development",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+  "features": {},
+  "postCreateCommand": "sudo apt-get update && sudo apt-get install --no-install-recommends -y build-essential gcc-multilib nasm binutils make python3 qemu-system-x86",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "ms-vscode.cpptools",
+        "ms-vscode.makefile-tools"
+      ]
+    }
+  },
+  "remoteUser": "vscode"
+}
