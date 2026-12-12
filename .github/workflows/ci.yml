@@ -1,0 +1,68 @@
+name: GingerOS CI
+
+on:
+  push:
+    branches:
+      - master
+      - "ci/**"
+      - "fix/**"
+  pull_request:
+    branches:
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gingeros-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build and QEMU tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            build-essential \
+            gcc-multilib \
+            nasm \
+            binutils \
+            make \
+            python3 \
+            qemu-system-x86
+
+      - name: Show toolchain versions
+        run: |
+          gcc --version
+          nasm -v
+          qemu-system-i386 --version
+          python3 --version
+
+      - name: Build kernel
+        run: make clean all
+
+      - name: Run kernel, memory, scheduler and Ring 3 tests
+        run: make test
+
+      - name: Run FAT16 and VFS persistence tests
+        run: make test-fs
+
+      - name: Upload test logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gingeros-test-logs
+          path: |
+            build/*.log
+            build/*.cleaned
+          if-no-files-found: ignore
+          retention-days: 7
