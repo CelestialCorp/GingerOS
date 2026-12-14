@@ -174,6 +174,7 @@ Gli stati descrivono ciò che è presente nel codice e ciò che la suite QEMU è
 | QEMU `qemu-system-i386` | Esecuzione e test | Emulazione della macchina x86 |
 | GRUB `grub-mkrescue` | Generazione ISO | Crea la ISO BIOS con GRUB |
 | `xorriso` | Normalmente richiesto da `grub-mkrescue` | Backend per la creazione dell'immagine ISO |
+| `mtools` | Richiesto dall'ambiente GRUB usato dalla CI | Fornisce `mformat`, invocato da `grub-mkrescue` per preparare la ISO |
 | GDB | Opzionale | Debugging remoto con QEMU |
 | `timeout`, `grep`, shell POSIX | Test | Utilità utilizzate da `tools/run-tests.sh` |
 
@@ -254,7 +255,7 @@ Rimuove la directory generata `build/`. Non elimina sorgenti o configurazioni. L
 
 La repository include il workflow `.github/workflows/qemu-ci.yml`. A ogni push su qualsiasi branch, a ogni pull request e su avvio manuale, GitHub Actions crea un runner Ubuntu temporaneo e:
 
-1. installa GCC multilib, NASM, Make, Python 3, QEMU, GRUB e xorriso;
+1. installa GCC multilib, NASM, Make, Python 3, QEMU, GRUB, xorriso e mtools (necessario per `mformat` durante la generazione ISO);
 2. esegue `make clean`, `make all` e `make bios-iso`;
 3. esegue `make test` in QEMU;
 4. esegue `make test-fs` in QEMU;
