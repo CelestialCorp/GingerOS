@@ -1,0 +1,84 @@
+name: GingerOS QEMU CI
+
+on:
+  push:
+    branches:
+      - "**"
+  pull_request:
+    branches:
+      - "**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gingeros-qemu-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build and test in QEMU
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install toolchain and emulator
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            gcc-multilib \
+            nasm \
+            make \
+            python3 \
+            qemu-system-x86 \
+            grub-pc-bin \
+            grub-common \
+            xorriso \
+            mtools
+
+      - name: Show tool versions
+        run: |
+          gcc --version
+          nasm -v
+          qemu-system-i386 --version
+          grub-mkrescue --version
+
+      - name: Clean build and create BIOS ISO
+        run: |
+          make clean
+          make all
+          make bios-iso
+
+      - name: Run kernel self-tests in QEMU
+        run: make test
+
+      - name: Run FAT16 and VFS tests in QEMU
+        run: make test-fs
+
+      - name: Upload QEMU test logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gingeros-qemu-logs-${{ github.run_number }}
+          path: |
+            build/test-results.log
+            build/test-fs-results.log*
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Write job summary
+        if: always()
+        run: |
+          {
+            echo "## GingerOS QEMU CI"
+            echo ""
+            echo "- Commit: \`${GITHUB_SHA}\`"
+            echo "- Branch/ref: \`${GITHUB_REF}\`"
+            echo "- Build, BIOS ISO, kernel self-tests and FAT16/VFS tests are run as separate steps."
+            echo '- Detailed serial output is available in the `gingeros-qemu-logs` artifact when generated.'
+          } >> "$GITHUB_STEP_SUMMARY"

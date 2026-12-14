@@ -174,6 +174,7 @@ Gli stati descrivono ciò che è presente nel codice e ciò che la suite QEMU è
 | QEMU `qemu-system-i386` | Esecuzione e test | Emulazione della macchina x86 |
 | GRUB `grub-mkrescue` | Generazione ISO | Crea la ISO BIOS con GRUB |
 | `xorriso` | Normalmente richiesto da `grub-mkrescue` | Backend per la creazione dell'immagine ISO |
+| `mtools` | Richiesto dall'ambiente GRUB usato dalla CI | Fornisce `mformat`, invocato da `grub-mkrescue` per preparare la ISO |
 | GDB | Opzionale | Debugging remoto con QEMU |
 | `timeout`, `grep`, shell POSIX | Test | Utilità utilizzate da `tools/run-tests.sh` |
 
@@ -250,7 +251,22 @@ Rimuove la directory generata `build/`. Non elimina sorgenti o configurazioni. L
 
 ## Test e debugging
 
+### CI automatica GitHub Actions
+
+La repository include il workflow `.github/workflows/qemu-ci.yml`. A ogni push su qualsiasi branch, a ogni pull request e su avvio manuale, GitHub Actions crea un runner Ubuntu temporaneo e:
+
+1. installa GCC multilib, NASM, Make, Python 3, QEMU, GRUB, xorriso e mtools (necessario per `mformat` durante la generazione ISO);
+2. esegue `make clean`, `make all` e `make bios-iso`;
+3. esegue `make test` in QEMU;
+4. esegue `make test-fs` in QEMU;
+5. pubblica i log come artifact del workflow, anche quando un test fallisce (se i file sono stati generati).
+
+Il workflow usa QEMU senza accelerazione hardware (emulazione TCG), quindi non richiede KVM. I risultati si consultano nella scheda **Actions** della repository, aprendo la singola esecuzione. Gli artifact dei log sono conservati per 14 giorni.
+
+La CI verifica build e test automatici: non sostituisce la revisione del codice, non prova GingerOS su hardware fisico e non garantisce la correttezza di funzionalità prive di test.
+
 ### Test automatici QEMU
+
 
 Eseguire:
 
@@ -265,6 +281,8 @@ make test-qemu
 ```
 
 Il target richiama `tools/run-tests.sh`, che avvia QEMU con l'argomento Multiboot `ring3-selftest`, un timeout di 60 secondi, output grafico disabilitato, seriale su stdout e dispositivo `isa-debug-exit`.
+
+Gli script di test non passano `-no-shutdown` a QEMU: il dispositivo `isa-debug-exit` richiede che l'evento di uscita del guest termini il processo QEMU. Con `-no-shutdown`, QEMU resta aperto anche dopo il marker `[TEST] ALL PASS` e il runner scade per timeout, segnalando erroneamente un fallimento.
 
 Lo script controlla l'exit status atteso di QEMU (`33`), la presenza dei marker di successo e l'assenza di marker di panic/fallimento. Tra le verifiche richieste dal codice ci sono:
 
@@ -356,6 +374,9 @@ GingerOS/
 │   ├── editor.xml
 │   ├── misc.xml
 │   └── vcs.xml
+├── .github/
+│   └── workflows/
+│       └── qemu-ci.yml
 ├── .gitignore
 ├── Makefile
 ├── README.md
@@ -434,7 +455,7 @@ La revisione del branch `master` ha confermato che la documentazione delle funzi
 
 - **File di panic duplicati e non inclusi nella build:** `kernel/panic.c` e `kernel/idt_panic_catch.c` contengono implementazioni quasi identiche di `panic()`; nessuno dei due compare nell'elenco degli oggetti `OBJS` del `Makefile`. Non fanno quindi parte del kernel collegato dalla build corrente. Prima di riutilizzarli, scegliere una sola implementazione e integrarla consapevolmente nel percorso attivo.
 - **Metadati IDE versionati:** `.idea/` e `.build/` sono presenti nell'albero Git e non sono esclusi dal `.gitignore`. È opportuno decidere esplicitamente se mantenerli condivisi o rimuoverli dal versionamento e ignorarli.
-- **Automazione e licenza:** non risultano workflow CI nella repository e non è presente un file `LICENSE`; l'assenza di una licenza è già segnalata nella sezione dedicata. I test sono attualmente orchestrati tramite i target Make e gli script locali.
+- **Licenza:** non è presente un file `LICENSE`; l'assenza di una licenza è già segnalata nella sezione dedicata. La CI GitHub Actions è stata aggiunta successivamente all'audit e viene descritta nella sezione [CI automatica GitHub Actions](#ci-automatica-github-actions).
 
 **Ambito della verifica:** questo audit è stato svolto leggendo i file, il `Makefile`, gli script di test e l'albero Git tramite GitHub. In questa revisione remota non è stata eseguita una nuova compilazione né avviata QEMU. I risultati di `make test` e `make test-fs` riportati sopra sono quelli documentati nella revisione precedente, non una nuova esecuzione del 12 dicembre 2026.
 
@@ -474,7 +495,7 @@ Prima di proporre modifiche:
 
 Usare immagini disco dedicate e QEMU per i test ordinari. Non eseguire prove distruttive su dischi o partizioni dell'host.
 
-Al momento non è presente un `CONTRIBUTING.md` separato né una pipeline CI nel repository. Le istruzioni qui sopra sono linee guida operative ricavate dalla struttura e dalla documentazione esistente.
+Al momento non è presente un `CONTRIBUTING.md` separato. La pipeline GitHub Actions esegue automaticamente build, generazione ISO e test QEMU su ogni push e pull request; gli esiti e i log vanno controllati prima di considerare conclusa una modifica.
 
 ## Licenza
 

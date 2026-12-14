@@ -9,7 +9,7 @@ log=${4:-build/test-results.log}
 status=0
 timeout 60s "$qemu" -m 128M -kernel "$kernel" -append ring3-selftest \
     -drive "file=$disk,format=raw,if=ide,index=0,media=disk" \
-    -display none -serial stdio -no-reboot -no-shutdown \
+    -display none -serial stdio -no-reboot \
     -device isa-debug-exit,iobase=0xf4,iosize=0x04 >"$log" 2>&1 || status=$?
 
 tr -d '\r' <"$log" >"$log.cleaned"
