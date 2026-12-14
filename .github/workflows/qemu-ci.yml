@@ -38,7 +38,8 @@ jobs:
             qemu-system-x86 \
             grub-pc-bin \
             grub-common \
-            xorriso
+            xorriso \
+            mtools
 
       - name: Show tool versions
         run: |
@@ -79,5 +80,5 @@ jobs:
             echo "- Commit: \`${GITHUB_SHA}\`"
             echo "- Branch/ref: \`${GITHUB_REF}\`"
             echo "- Build, BIOS ISO, kernel self-tests and FAT16/VFS tests are run as separate steps."
-            echo "- Detailed serial output is available in the `gingeros-qemu-logs` artifact when generated."
+            echo '- Detailed serial output is available in the `gingeros-qemu-logs` artifact when generated.'
           } >> "$GITHUB_STEP_SUMMARY"
