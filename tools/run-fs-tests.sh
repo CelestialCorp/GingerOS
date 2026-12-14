@@ -23,7 +23,7 @@ run_phase() {
 
     timeout 90s "$qemu" -m 128M -kernel "$kernel" -append "$argument" \
         -drive "file=$disk,format=raw,if=ide,index=0,media=disk" \
-        -display none -serial stdio -no-reboot -no-shutdown \
+        -display none -serial stdio -no-reboot \
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
         >"$phase_log" 2>&1 || status=$?
 
