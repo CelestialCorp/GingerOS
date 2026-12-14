@@ -282,6 +282,8 @@ make test-qemu
 
 Il target richiama `tools/run-tests.sh`, che avvia QEMU con l'argomento Multiboot `ring3-selftest`, un timeout di 60 secondi, output grafico disabilitato, seriale su stdout e dispositivo `isa-debug-exit`.
 
+Gli script di test non passano `-no-shutdown` a QEMU: il dispositivo `isa-debug-exit` richiede che l'evento di uscita del guest termini il processo QEMU. Con `-no-shutdown`, QEMU resta aperto anche dopo il marker `[TEST] ALL PASS` e il runner scade per timeout, segnalando erroneamente un fallimento.
+
 Lo script controlla l'exit status atteso di QEMU (`33`), la presenza dei marker di successo e l'assenza di marker di panic/fallimento. Tra le verifiche richieste dal codice ci sono:
 
 - allocazione e rilascio PMM e test dell'heap;
