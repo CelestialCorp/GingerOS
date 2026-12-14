@@ -1543,12 +1543,19 @@ static int fat_unlink(vfs_node_t* node, const char* name) {
         kfree(chain);
         return -1;
     }
+    /*
+     * Keep a complete sector snapshot: ATA writes operate on all 512 bytes,
+     * so saving only the directory entry would make rollback overwrite the
+     * other entries in this sector with uninitialized data.
+     */
+    for (uint32_t i = 0; i < FAT_SECTOR_SIZE; i++) {
+        original_sector[i] = sector[i];
+    }
     for (uint32_t i = 0; i < 32U; i++) {
         if (sector[offset + i] != entry[i]) {
             kfree(chain);
             return -1;
         }
-        original_sector[offset + i] = sector[offset + i];
     }
     for (uint32_t i = 0; i < chain_length; i++) {
         if (fat_write_fat_value(fs, chain[i], 0) != 0) {
