@@ -154,7 +154,12 @@ static uint64_t highest_boot_data_end(const multiboot_info_t* info,
     uint64_t highest = (uint64_t)info_addr + sizeof(*info);
     uint64_t end;
 
-#define TRACK_END(value) do { if ((value) > highest) highest = (value); } while (0)
+#define TRACK_END(value) do { \
+    uint64_t tracked_end = (value); \
+    if (tracked_end <= highest_available_end && tracked_end > highest) { \
+        highest = tracked_end; \
+    } \
+} while (0)
 
     TRACK_END((uint64_t)info->mmap_addr + info->mmap_length);
     if ((info->flags & MULTIBOOT_INFO_CMDLINE) != 0) {
