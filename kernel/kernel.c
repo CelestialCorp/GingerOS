@@ -698,7 +698,7 @@ static void fs_test_write_phase(void) {
         vfs_mkdir(overlong_path) == 0) {
         fs_test_fail("VFS accepted an overlong final path component");
     }
-    serial_write("[VFS] Overlong path components rejected\\n");
+    serial_write("[VFS] Overlong path components rejected\n");
     if (vfs_create("/FSTEST/EMPTY.BIN") != 0) {
         fs_test_fail("empty file creation failed");
     }
