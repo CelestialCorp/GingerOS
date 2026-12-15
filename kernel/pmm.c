@@ -123,6 +123,139 @@ static int mmap_walk(uint32_t mb_info_addr, mmap_callback_t callback) {
 
 static uint64_t highest_available_end;
 
+static uint64_t bitmap_required_bytes;
+static uint64_t bitmap_search_floor;
+static uint64_t selected_bitmap_start;
+static uint64_t selected_bitmap_end;
+
+static uint64_t align_up_page(uint64_t value) {
+    if (value > UINT64_MAX - (FRAME_SIZE - 1U)) {
+        return UINT64_MAX;
+    }
+    return (value + FRAME_SIZE - 1U) & ~(uint64_t)(FRAME_SIZE - 1U);
+}
+
+static void find_bitmap_region(uint64_t start, uint64_t end,
+                               uint32_t type) {
+    uint64_t candidate;
+    uint64_t candidate_end;
+
+    if (type != MULTIBOOT_MEMORY_AVAILABLE || end <= bitmap_search_floor) {
+        return;
+    }
+
+    candidate = align_up_page(start > bitmap_search_floor ?
+                              start : bitmap_search_floor);
+    candidate_end = align_up_page(candidate + bitmap_required_bytes);
+    if (candidate == UINT64_MAX || candidate_end < candidate ||
+        candidate_end > end || candidate_end > UINT32_MAX) {
+        return;
+    }
+
+    if (selected_bitmap_start == 0 ||
+        candidate < selected_bitmap_start) {
+        selected_bitmap_start = candidate;
+        selected_bitmap_end = candidate_end;
+    }
+}
+
+static void reserve_cstring(uint32_t address) {
+    const volatile char* string;
+    uint64_t length = 0;
+
+    if (address == 0) {
+        return;
+    }
+
+    string = (const volatile char*)(uintptr_t)address;
+    while (length < 4096U && (uint64_t)address + length < MAX_PHYS_ADDR) {
+        length++;
+        if (string[length - 1U] == '\\0') {
+            break;
+        }
+    }
+    reserve_range(address, (uint64_t)address + length);
+}
+
+static void reserve_multiboot_payloads(const multiboot_info_t* info) {
+    if ((info->flags & MULTIBOOT_INFO_CMDLINE) != 0) {
+        reserve_cstring(info->cmdline);
+    }
+
+    if ((info->flags & MULTIBOOT_INFO_MODULES) != 0 &&
+        info->mods_addr != 0 &&
+        info->mods_count <= UINT32_MAX / sizeof(multiboot_module_t)) {
+        const multiboot_module_t* modules =
+            (const multiboot_module_t*)(uintptr_t)info->mods_addr;
+        uint64_t descriptors_size =
+            (uint64_t)info->mods_count * sizeof(multiboot_module_t);
+
+        reserve_range(info->mods_addr,
+                      (uint64_t)info->mods_addr + descriptors_size);
+        for (uint32_t i = 0; i < info->mods_count; i++) {
+            if (modules[i].mod_start < modules[i].mod_end) {
+                reserve_range(modules[i].mod_start, modules[i].mod_end);
+            }
+            reserve_cstring(modules[i].string);
+        }
+    }
+
+    if ((info->flags & MULTIBOOT_INFO_AOUT_SYMS) != 0) {
+        uint32_t tabsize;
+        uint32_t strsize;
+        uint32_t addr;
+        __builtin_memcpy(&tabsize, &info->syms[0], sizeof(tabsize));
+        __builtin_memcpy(&strsize, &info->syms[4], sizeof(strsize));
+        __builtin_memcpy(&addr, &info->syms[8], sizeof(addr));
+        reserve_range(addr, (uint64_t)addr + tabsize + strsize);
+    }
+
+    if ((info->flags & MULTIBOOT_INFO_ELF_SHDR) != 0) {
+        uint32_t count;
+        uint32_t size;
+        uint32_t addr;
+        __builtin_memcpy(&count, &info->syms[0], sizeof(count));
+        __builtin_memcpy(&size, &info->syms[4], sizeof(size));
+        __builtin_memcpy(&addr, &info->syms[8], sizeof(addr));
+        if (size != 0 && count <= UINT32_MAX / size) {
+            reserve_range(addr, (uint64_t)addr + (uint64_t)count * size);
+        }
+    }
+
+    if ((info->flags & MULTIBOOT_INFO_DRIVES) != 0) {
+        reserve_range(info->drives_addr,
+                      (uint64_t)info->drives_addr + info->drives_length);
+    }
+    if ((info->flags & MULTIBOOT_INFO_CONFIG) != 0) {
+        reserve_range(info->config_table,
+                      (uint64_t)info->config_table + FRAME_SIZE);
+    }
+    if ((info->flags & MULTIBOOT_INFO_BOOT_LOADER) != 0) {
+        reserve_cstring(info->boot_loader_name);
+    }
+    if ((info->flags & MULTIBOOT_INFO_APM) != 0) {
+        reserve_range(info->apm_table, (uint64_t)info->apm_table + 20U);
+    }
+    if ((info->flags & MULTIBOOT_INFO_VBE) != 0) {
+        reserve_range(info->vbe_control_info,
+                      (uint64_t)info->vbe_control_info + 512U);
+        reserve_range(info->vbe_mode_info,
+                      (uint64_t)info->vbe_mode_info + 256U);
+    }
+    if ((info->flags & MULTIBOOT_INFO_FRAMEBUFFER) != 0 &&
+        info->framebuffer_pitch != 0 && info->framebuffer_height != 0) {
+        uint64_t framebuffer_size =
+            (uint64_t)info->framebuffer_pitch * info->framebuffer_height;
+        if (framebuffer_size <= MAX_PHYS_ADDR &&
+            info->framebuffer_addr <= MAX_PHYS_ADDR - framebuffer_size) {
+            reserve_range(info->framebuffer_addr,
+                          info->framebuffer_addr + framebuffer_size);
+        }
+    }
+}
+
+
+
 static void find_highest_available(uint64_t start, uint64_t end,
                                    uint32_t type) {
     (void)start;
@@ -214,7 +347,6 @@ static void reserve_range(uint64_t start, uint64_t end) {
 
 int pmm_init(uint32_t magic, uint32_t mb_info_addr) {
     const multiboot_info_t* info;
-    uint64_t bitmap_start;
     uint64_t bitmap_bytes;
     uint64_t kernel_start;
     uint64_t kernel_end_addr;
@@ -235,23 +367,25 @@ int pmm_init(uint32_t magic, uint32_t mb_info_addr) {
         return -1;
     }
 
-    total_frames = (uint32_t)((highest_available_end + FRAME_SIZE - 1U) /
-                              FRAME_SIZE);
+    total_frames = (uint32_t)(highest_available_end / FRAME_SIZE);
     if (total_frames == 0) {
         return -1;
     }
 
     bitmap_bytes = ((uint64_t)total_frames + 7U) / 8U;
-    bitmap_start = ((uint64_t)(uintptr_t)_kernel_end + FRAME_SIZE - 1U) &
-                   ~(uint64_t)(FRAME_SIZE - 1U);
-    bitmap_end = (uint32_t)((bitmap_start + bitmap_bytes + FRAME_SIZE - 1U) &
-                            ~(uint64_t)(FRAME_SIZE - 1U));
-    if ((uint64_t)bitmap_end > highest_available_end ||
-        bitmap_end < bitmap_start) {
+    bitmap_required_bytes = bitmap_bytes;
+    bitmap_search_floor = align_up_page((uint64_t)(uintptr_t)_kernel_end);
+    selected_bitmap_start = 0;
+    selected_bitmap_end = 0;
+    if (bitmap_search_floor == UINT64_MAX ||
+        mmap_walk(mb_info_addr, find_bitmap_region) != 0 ||
+        selected_bitmap_start == 0 ||
+        selected_bitmap_end <= selected_bitmap_start) {
         return -1;
     }
 
-    frame_bitmap = (uint8_t*)(uintptr_t)(uint32_t)bitmap_start;
+    bitmap_end = (uint32_t)selected_bitmap_end;
+    frame_bitmap = (uint8_t*)(uintptr_t)(uint32_t)selected_bitmap_start;
     for (uint64_t i = 0; i < bitmap_bytes; i++) {
         frame_bitmap[i] = 0xFF;
     }
@@ -270,6 +404,7 @@ int pmm_init(uint32_t magic, uint32_t mb_info_addr) {
     reserve_range(mb_info_addr, (uint64_t)mb_info_addr + sizeof(*info));
     reserve_range(info->mmap_addr,
                   (uint64_t)info->mmap_addr + info->mmap_length);
+    reserve_multiboot_payloads(info);
 
     log_text("[PMM] map: ");
     if (mmap_walk(mb_info_addr, log_available_region) != 0) {
@@ -284,7 +419,7 @@ int pmm_init(uint32_t magic, uint32_t mb_info_addr) {
     log_text("\n[PMM] frames free after reservations=");
     log_u32(pmm_get_free_frames());
     log_text("\n[PMM] bitmap ");
-    log_hex32((uint32_t)bitmap_start);
+    log_hex32((uint32_t)selected_bitmap_start);
     log_text("-");
     log_hex32(bitmap_end);
     log_text("\n");
