@@ -523,7 +523,8 @@ static void log_available_region(uint64_t start, uint64_t end,
     log_hex64(start);
     log_text("-");
     log_hex64(end);
-    log_text("\n");
+    log_text("
+");
 }
 
 static void reserve_range(uint64_t start, uint64_t end) {
@@ -578,7 +579,10 @@ int pmm_init(uint32_t magic, uint32_t mb_info_addr) {
 
     bitmap_bytes = ((uint64_t)total_frames + 7U) / 8U;
     bitmap_required_bytes = bitmap_bytes;
-    bitmap_search_floor = align_up_page(highest_boot_data_end(\n        info, mb_info_addr) > (uint64_t)(uintptr_t)_kernel_end ?\n        highest_boot_data_end(info, mb_info_addr) :\n        (uint64_t)(uintptr_t)_kernel_end);
+    bitmap_search_floor = align_up_page(highest_boot_data_end(
+        info, mb_info_addr) > (uint64_t)(uintptr_t)_kernel_end ?
+        highest_boot_data_end(info, mb_info_addr) :
+        (uint64_t)(uintptr_t)_kernel_end);
     selected_bitmap_start = 0;
     selected_bitmap_end = 0;
     bitmap_info = info;
@@ -621,17 +625,21 @@ int pmm_init(uint32_t magic, uint32_t mb_info_addr) {
     log_u32(available_before_reserve);
     log_text(" MiB-addressable=");
     log_u32(total_frames / 256U);
-    log_text("\n[PMM] frames free after reservations=");
+    log_text("
+[PMM] frames free after reservations=");
     log_u32(pmm_get_free_frames());
-    log_text("\n[PMM] bitmap inside available region ");
+    log_text("
+[PMM] bitmap inside available region ");
     log_hex32((uint32_t)selected_bitmap_start);
     log_text("-");
     log_hex32(bitmap_end);
-    log_text("\n[PMM] bitmap ");
+    log_text("
+[PMM] bitmap ");
     log_hex32((uint32_t)selected_bitmap_start);
     log_text("-");
     log_hex32(bitmap_end);
-    log_text("\n");
+    log_text("
+");
 
     return 0;
 }
