@@ -151,7 +151,7 @@ Gli stati descrivono ciò che è presente nel codice e ciò che la suite QEMU è
 - Il paging attuale è i386 non-PAE: non offre il bit NX per marcare lo stack utente come non eseguibile.
 - Il codice Ring 3 è un'infrastruttura sperimentale e non include un loader ELF o un ambiente userspace generale.
 - La preemption Ring 3 è verificata con payload Assembly controllati in QEMU; il test non copre hardware fisico, carichi userspace generici o tutti i possibili interleaving di interrupt e system call.
-- Il driver PS/2 usa il controller i8042 legacy e la IRQ1; la mappatura caratteri è US QWERTY. Non sono ancora supportati layout configurabili (ad esempio italiano), tasti estesi come frecce e tasti multimediali, né tastiere USB senza emulazione PS/2. La build e le suite QEMU generali non simulano ancora la digitazione interattiva.
+- Il driver PS/2 usa il controller i8042 legacy e la IRQ1; la mappatura caratteri è US QWERTY. Non sono ancora supportati layout configurabili (ad esempio italiano), tasti estesi come frecce e tasti multimediali, né tastiere USB senza emulazione PS/2. La suite `make test-keyboard` avvia QEMU con monitor locale, invia una riga alla shell tramite la tastiera emulata e verifica l'output seriale, includendo il controllo di Backspace. Il test copre il percorso end-to-end nell'emulatore, ma non sostituisce le prove con tastiere e controller fisici.
 - Il driver ATA è limitato al percorso PIO LBA28 per il dispositivo IDE primary master previsto; non sono implementati AHCI o DMA.
 - FAT16 supporta nomi 8.3; non sono presenti FAT32 e Long File Names. Le scritture non sono transazionali: rollback di errori ATA è tentato dove possibile, ma un guasto hardware, una scrittura parziale o un'interruzione durante l'aggiornamento o il rollback possono lasciare dati o metadati parzialmente aggiornati. Non è promessa la consistenza dopo un crash o un power loss.
 - `fat_unlink()` rifiuta catene malformate o condivise e tenta il rollback delle entry FAT e della directory entry se una scrittura fallisce. La verifica della proprietà dei cluster richiede la scansione delle directory raggiungibili; non è un controllo di consistenza completo del volume e non sostituisce `fsck`.
@@ -315,6 +315,7 @@ Eseguire:
 
 ```bash
 make test-fs
+make test-keyboard
 ```
 
 Il target compila il kernel, genera `build/fs-test-disk.img` una sola volta all'inizio dell'esecuzione e poi avvia tre processi QEMU distinti usando lo stesso file immagine:
