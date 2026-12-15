@@ -210,6 +210,8 @@ Output principale: `build/kernel.elf`.
 
 Il compilatore utilizza opzioni come `-m32`, `-ffreestanding`, `-fno-pie`, `-O2`, `-Wall`, `-Wextra` e `-Werror`. NASM genera oggetti ELF32 e GNU `ld` crea il kernel con emulazione `elf_i386` e lo script `linker.ld`.
 
+Per i sorgenti C, il Makefile abilita `-MMD -MP` e include i file `.d` generati accanto agli oggetti. Le modifiche agli header inclusi causano così la ricompilazione automatica dei sorgenti dipendenti, senza dover eseguire `make clean`.
+
 ### 3. Generare l'immagine disco FAT16
 
 ```bash
@@ -260,7 +262,8 @@ La repository include il workflow `.github/workflows/qemu-ci.yml`. A ogni push s
 2. esegue `make clean`, `make all` e `make bios-iso`;
 3. esegue `make test` in QEMU;
 4. esegue `make test-fs` in QEMU;
-5. pubblica i log come artifact del workflow, anche quando un test fallisce (se i file sono stati generati).
+5. esegue `make test-keyboard` in QEMU, inviando input alla shell tramite il monitor QEMU e verificando anche Backspace;
+6. pubblica i log come artifact del workflow, anche quando un test fallisce (se i file sono stati generati).
 
 Il workflow usa QEMU senza accelerazione hardware (emulazione TCG), quindi non richiede KVM. I risultati si consultano nella scheda **Actions** della repository, aprendo la singola esecuzione. Gli artifact dei log sono conservati per 14 giorni.
 
@@ -320,7 +323,7 @@ make test-keyboard
 
 Il target compila il kernel, genera `build/fs-test-disk.img` una sola volta all'inizio dell'esecuzione e poi avvia tre processi QEMU distinti usando lo stesso file immagine:
 
-1. `fat16-write-test` crea file e directory annidate, verifica dati e seek su file piccoli e multi-cluster, sovrascrive con `O_TRUNC` e prova a troncare un file mentre tutti i `VFS_MAX_FILES` descriptor sono occupati. L'apertura deve fallire, i byte e la dimensione originali devono restare invariati e i descriptor devono poter essere riutilizzati. La fase controlla inoltre il volume pieno e il riuso esatto del primo cluster liberato, confrontando gli inode VFS prima e dopo `unlink`. Infine elimina un file dedicato, la cui directory entry e cluster vengono controllati direttamente sull'immagine.
+1. `fat16-write-test` crea file e directory annidate, verifica dati e seek su file piccoli e multi-cluster, sovrascrive con `O_TRUNC`, verifica il rifiuto dei componenti di percorso più lunghi di `VFS_NAME_MAX - 1` e prova a troncare un file mentre tutti i `VFS_MAX_FILES` descriptor sono occupati. L'apertura deve fallire, i byte e la dimensione originali devono restare invariati e i descriptor devono poter essere riutilizzati. La fase controlla inoltre il volume pieno e il riuso esatto del primo cluster liberato, confrontando gli inode VFS prima e dopo `unlink`. Infine elimina un file dedicato, la cui directory entry e cluster vengono controllati direttamente sull'immagine.
 2. Lo script salva l'immagine e modifica intenzionalmente la catena FAT di `VICTIM.BIN` per farla condividere il cluster allocato a `KEEPER.BIN`. `fat16-unlink-test` richiede il rifiuto dell'eliminazione e verifica contenuti e directory entry dei due file. Lo script confronta poi l'intera FAT con il suo stato iniziale (ammettendo solo il link corrotto iniettato), controlla che i mirror siano uguali e ripristina il link originale prima della verifica successiva.
 3. `fat16-verify-test` riavvia GingerOS sull'immagine ripristinata e confronta dimensioni e byte dei file persistenti, inclusi file vuoto, file multi-cluster, file annidato, file recuperato e file usati nel test di catena condivisa.
 
@@ -438,7 +441,8 @@ GingerOS/
 └── tools/
     ├── mkdisk.py
     ├── run-fs-tests.sh
-    └── run-tests.sh
+    ├── run-tests.sh
+    └── test-keyboard.py
 ```
 
 ### Note sulla struttura

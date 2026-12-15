@@ -6,7 +6,7 @@ PYTHON  := python3
 GRUB_MKRESCUE := grub-mkrescue
 
 ASFLAGS := -f elf32
-CFLAGS  := -m32 -ffreestanding -fno-pie -O2 -Wall -Wextra -Werror -Iinclude -Idrivers
+CFLAGS  := -MMD -MP -m32 -ffreestanding -fno-pie -O2 -Wall -Wextra -Werror -Iinclude -Idrivers
 LDFLAGS := -m elf_i386 -T linker.ld -nostdlib
 
 BUILD_DIR := build
@@ -155,3 +155,6 @@ test-fs: $(TARGET) $(FS_TEST_SCRIPT) | $(BUILD_DIR)
 
 clean:
 	rm -rf $(BUILD_DIR)
+
+# Automatically rebuild C objects when any included header changes.
+-include $(OBJS:.o=.d)
