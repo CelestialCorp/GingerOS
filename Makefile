@@ -31,7 +31,7 @@ OBJS      := $(BUILD_DIR)/boot.o $(BUILD_DIR)/gdt_asm.o \
              $(BUILD_DIR)/vfs.o $(BUILD_DIR)/fat.o \
              $(BUILD_DIR)/shell.o
 
-.PHONY: all run run-iso debug clean image bios-iso test test-qemu test-fs
+.PHONY: all run run-iso debug clean image bios-iso test test-qemu test-fs test-keyboard
 
 all: $(TARGET)
 
@@ -145,6 +145,9 @@ test: $(TARGET) $(DISK_IMAGE) $(TEST_SCRIPT)
 	@$(SHELL) $(TEST_SCRIPT) $(QEMU) $(TARGET) $(DISK_IMAGE) $(TEST_LOG)
 
 test-qemu: test
+
+test-keyboard: $(TARGET) $(DISK_IMAGE) tools/test-keyboard.py
+\tQEMU=$(QEMU) KERNEL=$(TARGET) DISK=$(DISK_IMAGE) $(PYTHON) tools/test-keyboard.py
 
 test-fs: $(TARGET) $(FS_TEST_SCRIPT) | $(BUILD_DIR)
 	$(PYTHON) tools/mkdisk.py --fs-test $(FS_TEST_DISK)
