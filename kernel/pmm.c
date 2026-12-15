@@ -125,6 +125,137 @@ static uint64_t highest_available_end;
 
 static void reserve_range(uint64_t start, uint64_t end);
 
+static const multiboot_info_t* bitmap_info;
+
+static int ranges_overlap_u64(uint64_t a_start, uint64_t a_end,
+                              uint64_t b_start, uint64_t b_end) {
+    return a_start < b_end && b_start < a_end;
+}
+
+static uint64_t cstring_end(uint32_t address) {
+    const volatile char* string;
+    uint64_t length = 0;
+
+    if (address == 0) {
+        return 0;
+    }
+    string = (const volatile char*)(uintptr_t)address;
+    while (length < 4096U && (uint64_t)address + length < MAX_PHYS_ADDR) {
+        length++;
+        if (string[length - 1U] == '\\0') {
+            break;
+        }
+    }
+    return (uint64_t)address + length;
+}
+
+static int bitmap_overlaps_boot_data(uint64_t start, uint64_t end) {
+    const multiboot_info_t* info = bitmap_info;
+    uint64_t data_end;
+
+    if (ranges_overlap_u64(start, end, (uint32_t)(uintptr_t)info,
+                           (uint64_t)(uint32_t)(uintptr_t)info + sizeof(*info)) ||
+        ranges_overlap_u64(start, end, info->mmap_addr,
+                           (uint64_t)info->mmap_addr + info->mmap_length)) {
+        return 1;
+    }
+
+    if ((info->flags & MULTIBOOT_INFO_CMDLINE) != 0) {
+        data_end = cstring_end(info->cmdline);
+        if (data_end != 0 &&
+            ranges_overlap_u64(start, end, info->cmdline, data_end)) {
+            return 1;
+        }
+    }
+
+    if ((info->flags & MULTIBOOT_INFO_MODULES) != 0 &&
+        info->mods_addr != 0 &&
+        info->mods_count <= UINT32_MAX / sizeof(multiboot_module_t)) {
+        const multiboot_module_t* modules =
+            (const multiboot_module_t*)(uintptr_t)info->mods_addr;
+        uint64_t descriptors_end = (uint64_t)info->mods_addr +
+            (uint64_t)info->mods_count * sizeof(multiboot_module_t);
+        if (ranges_overlap_u64(start, end, info->mods_addr, descriptors_end)) {
+            return 1;
+        }
+        for (uint32_t i = 0; i < info->mods_count; i++) {
+            if (ranges_overlap_u64(start, end, modules[i].mod_start,
+                                   modules[i].mod_end)) {
+                return 1;
+            }
+            data_end = cstring_end(modules[i].string);
+            if (data_end != 0 &&
+                ranges_overlap_u64(start, end, modules[i].string, data_end)) {
+                return 1;
+            }
+        }
+    }
+
+    if ((info->flags & (MULTIBOOT_INFO_AOUT_SYMS |
+                        MULTIBOOT_INFO_ELF_SHDR)) != 0) {
+        uint32_t first;
+        uint32_t second;
+        uint32_t address;
+        __builtin_memcpy(&first, &info->syms[0], sizeof(first));
+        __builtin_memcpy(&second, &info->syms[4], sizeof(second));
+        __builtin_memcpy(&address, &info->syms[8], sizeof(address));
+        if ((info->flags & MULTIBOOT_INFO_AOUT_SYMS) != 0) {
+            data_end = (uint64_t)address + first + second;
+        } else if (second != 0 && first <= UINT32_MAX / second) {
+            data_end = (uint64_t)address + (uint64_t)first * second;
+        } else {
+            data_end = address;
+        }
+        if (data_end > address &&
+            ranges_overlap_u64(start, end, address, data_end)) {
+            return 1;
+        }
+    }
+
+    if ((info->flags & MULTIBOOT_INFO_DRIVES) != 0 &&
+        ranges_overlap_u64(start, end, info->drives_addr,
+                           (uint64_t)info->drives_addr + info->drives_length)) {
+        return 1;
+    }
+    if ((info->flags & MULTIBOOT_INFO_CONFIG) != 0 &&
+        ranges_overlap_u64(start, end, info->config_table,
+                           (uint64_t)info->config_table + FRAME_SIZE)) {
+        return 1;
+    }
+    if ((info->flags & MULTIBOOT_INFO_BOOT_LOADER) != 0) {
+        data_end = cstring_end(info->boot_loader_name);
+        if (data_end != 0 &&
+            ranges_overlap_u64(start, end, info->boot_loader_name, data_end)) {
+            return 1;
+        }
+    }
+    if ((info->flags & MULTIBOOT_INFO_APM) != 0 &&
+        ranges_overlap_u64(start, end, info->apm_table,
+                           (uint64_t)info->apm_table + 20U)) {
+        return 1;
+    }
+    if ((info->flags & MULTIBOOT_INFO_VBE) != 0 &&
+        (ranges_overlap_u64(start, end, info->vbe_control_info,
+                            (uint64_t)info->vbe_control_info + 512U) ||
+         ranges_overlap_u64(start, end, info->vbe_mode_info,
+                            (uint64_t)info->vbe_mode_info + 256U))) {
+        return 1;
+    }
+    if ((info->flags & MULTIBOOT_INFO_FRAMEBUFFER) != 0 &&
+        info->framebuffer_pitch != 0 && info->framebuffer_height != 0) {
+        uint64_t size = (uint64_t)info->framebuffer_pitch *
+                        info->framebuffer_height;
+        if (size <= MAX_PHYS_ADDR &&
+            info->framebuffer_addr <= MAX_PHYS_ADDR - size &&
+            ranges_overlap_u64(start, end, info->framebuffer_addr,
+                               info->framebuffer_addr + size)) {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
 static uint64_t bitmap_required_bytes;
 static uint64_t bitmap_search_floor;
 static uint64_t selected_bitmap_start;
@@ -150,7 +281,8 @@ static void find_bitmap_region(uint64_t start, uint64_t end,
                               start : bitmap_search_floor);
     candidate_end = align_up_page(candidate + bitmap_required_bytes);
     if (candidate == UINT64_MAX || candidate_end < candidate ||
-        candidate_end > end || candidate_end > UINT32_MAX) {
+        candidate_end > end || candidate_end > UINT32_MAX ||
+        bitmap_overlaps_boot_data(candidate, candidate_end)) {
         return;
     }
 
@@ -379,6 +511,7 @@ int pmm_init(uint32_t magic, uint32_t mb_info_addr) {
     bitmap_search_floor = align_up_page((uint64_t)(uintptr_t)_kernel_end);
     selected_bitmap_start = 0;
     selected_bitmap_end = 0;
+    bitmap_info = info;
     if (bitmap_search_floor == UINT64_MAX ||
         mmap_walk(mb_info_addr, find_bitmap_region) != 0 ||
         selected_bitmap_start == 0 ||
