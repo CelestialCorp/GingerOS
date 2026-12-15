@@ -70,8 +70,8 @@ def main():
 
             # Type a lowercase command, exercise Backspace, then submit it.
             for name in ["e", "c", "h", "o", "spc", "p", "s", "2",
-                         "k", "e", "y", "b", "o", "a", "r", "d",
-                         "o", "x", "backspace", "o", "k", "ret"]:
+                         "k", "e", "y", "b", "o", "a", "r", "d", "x",
+                         "backspace", "o", "k", "ret"]:
                 key(name)
 
             deadline = time.monotonic() + TIMEOUT
