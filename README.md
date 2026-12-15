@@ -465,6 +465,24 @@ La revisione del branch `master` ha confermato che la documentazione delle funzi
 
 **Ambito della verifica:** questo audit è stato svolto leggendo i file, il `Makefile`, gli script di test e l'albero Git tramite GitHub. In questa revisione remota non è stata eseguita una nuova compilazione né avviata QEMU. I risultati di `make test` e `make test-fs` riportati sopra sono quelli documentati nella revisione precedente, non una nuova esecuzione del 12 dicembre 2026.
 
+### Esito dell'audit memoria (15 dicembre 2026)
+
+La revisione statica di `kernel/pmm.c`, `kernel/paging.c`, `kernel/heap.c`, dei relativi header, di `kernel/kernel.c` e di `linker.ld` ha individuato i seguenti punti da correggere o coprire con test. Questa revisione è stata svolta sui sorgenti GitHub: non è stata eseguita una nuova build né avviata QEMU per questo audit.
+
+- **Alta — Posizionamento del bitmap PMM:** `pmm_init()` colloca il bitmap allineato subito dopo `_kernel_end` e verifica che termini prima dell'estremo più alto della memoria disponibile. Non verifica però che l'intero intervallo scelto per il bitmap appartenga a una regione Multiboot di tipo disponibile. Su mappe con intervalli riservati in quella posizione, il bitmap potrebbe occupare memoria non utilizzabile.
+- **Alta — Prenotazioni Multiboot incomplete:** il PMM riserva il kernel, la struttura principale `multiboot_info_t` e l'area della memory map. Non riserva esplicitamente i descrittori e i dati dei moduli Multiboot, né le altre strutture opzionali indicate dai relativi campi. Prima di abilitare l'uso di moduli o di altre informazioni Multiboot, occorre riservarne correttamente gli intervalli.
+- **Media — Validazione di `kfree()`:** il controllo attuale verifica che il puntatore cada nell'intervallo dell'heap e che il presunto header non sia già libero, ma non dimostra che il puntatore corrisponda all'inizio di un blocco presente nella lista dell'heap. Un puntatore interno o non valido può quindi far interpretare dati arbitrari come metadati e danneggiare la lista.
+- **Media — Copertura paging:** i test correnti verificano permessi kernel/user, scrittura sul codice utente e fault di protezione in QEMU. È opportuno ampliare la copertura con test mirati per limiti degli indirizzi, fallimenti parziali nella creazione degli address space e rilascio ripetuto delle relative risorse.
+
+#### Priorità suggerite
+
+1. Scegliere il bitmap PMM esclusivamente all'interno di un intervallo realmente disponibile e riservare tutte le strutture Multiboot che il kernel può ricevere.
+2. Rendere `kfree()` capace di riconoscere solo puntatori restituiti dall'allocatore e aggiungere test per puntatori interni, non validi e doppi rilasci.
+3. Ampliare i self-test paging/PMM per errori di allocazione, limiti e recupero dei frame dopo la distruzione degli address space.
+4. Eseguire build pulita e suite QEMU dopo ogni correzione; distinguere sempre i test eseguiti dai controlli statici.
+
+Questi punti sono risultati di revisione del codice e priorità proposte, non difetti già riprodotti né correzioni già implementate. Non dichiarare i sottosistemi memoria validati oltre i casi coperti dai test esistenti.
+
 ## Roadmap
 
 La roadmap seguente è una sintesi delle lacune e delle priorità riportate nella documentazione esistente e confermate dal codice. Non rappresenta una promessa di rilascio.
