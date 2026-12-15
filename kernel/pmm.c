@@ -142,7 +142,7 @@ static uint64_t cstring_end(uint32_t address) {
     string = (const volatile char*)(uintptr_t)address;
     while (length < 4096U && (uint64_t)address + length < MAX_PHYS_ADDR) {
         length++;
-        if (string[length - 1U] == '\\0') {
+        if (string[length - 1U] == '\0') {
             break;
         }
     }
@@ -379,7 +379,7 @@ static void reserve_cstring(uint32_t address) {
     string = (const volatile char*)(uintptr_t)address;
     while (length < 4096U && (uint64_t)address + length < MAX_PHYS_ADDR) {
         length++;
-        if (string[length - 1U] == '\\0') {
+        if (string[length - 1U] == '\0') {
             break;
         }
     }
@@ -528,8 +528,7 @@ static void log_available_region(uint64_t start, uint64_t end,
     log_hex64(start);
     log_text("-");
     log_hex64(end);
-    log_text("
-");
+    log_text("\\n");
 }
 
 static void reserve_range(uint64_t start, uint64_t end) {
@@ -630,21 +629,13 @@ int pmm_init(uint32_t magic, uint32_t mb_info_addr) {
     log_u32(available_before_reserve);
     log_text(" MiB-addressable=");
     log_u32(total_frames / 256U);
-    log_text("
-[PMM] frames free after reservations=");
+    log_text("\\n[PMM] frames free after reservations=");
     log_u32(pmm_get_free_frames());
-    log_text("
-[PMM] bitmap inside available region ");
+    log_text("\\n[PMM] bitmap ");
     log_hex32((uint32_t)selected_bitmap_start);
     log_text("-");
     log_hex32(bitmap_end);
-    log_text("
-[PMM] bitmap ");
-    log_hex32((uint32_t)selected_bitmap_start);
-    log_text("-");
-    log_hex32(bitmap_end);
-    log_text("
-");
+    log_text("\\n");
 
     return 0;
 }
