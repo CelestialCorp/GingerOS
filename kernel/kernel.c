@@ -673,6 +673,7 @@ static void fs_test_write_phase(void) {
     uint8_t victim_data[512];
     uint8_t keeper_data[512];
     uint8_t trunc_data[600];
+    char overlong_path[sizeof("/FSTEST/") + VFS_NAME_MAX];
     fs_test_directory_context_t directory;
     uint32_t size = 0;
     uint32_t fill_cluster;
@@ -682,6 +683,22 @@ static void fs_test_write_phase(void) {
         vfs_mkdir("/FSTEST/NEST") != 0) {
         fs_test_fail("directory creation failed");
     }
+    {
+        static const char prefix[] = "/FSTEST/";
+        size_t prefix_length = sizeof(prefix) - 1U;
+        for (size_t i = 0; i < prefix_length; i++) {
+            overlong_path[i] = prefix[i];
+        }
+        for (size_t i = 0; i < VFS_NAME_MAX; i++) {
+            overlong_path[prefix_length + i] = 'A';
+        }
+        overlong_path[prefix_length + VFS_NAME_MAX] = '\0';
+    }
+    if (vfs_create(overlong_path) == 0 ||
+        vfs_mkdir(overlong_path) == 0) {
+        fs_test_fail("VFS accepted an overlong final path component");
+    }
+    serial_write("[VFS] Overlong path components rejected\\n");
     if (vfs_create("/FSTEST/EMPTY.BIN") != 0) {
         fs_test_fail("empty file creation failed");
     }
