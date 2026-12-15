@@ -149,6 +149,76 @@ static uint64_t cstring_end(uint32_t address) {
     return (uint64_t)address + length;
 }
 
+static uint64_t highest_boot_data_end(const multiboot_info_t* info,
+                                         uint32_t info_addr) {
+    uint64_t highest = (uint64_t)info_addr + sizeof(*info);
+    uint64_t end;
+
+#define TRACK_END(value) do { if ((value) > highest) highest = (value); } while (0)
+
+    TRACK_END((uint64_t)info->mmap_addr + info->mmap_length);
+    if ((info->flags & MULTIBOOT_INFO_CMDLINE) != 0) {
+        TRACK_END(cstring_end(info->cmdline));
+    }
+    if ((info->flags & MULTIBOOT_INFO_MODULES) != 0 &&
+        info->mods_addr != 0 &&
+        info->mods_count <= UINT32_MAX / sizeof(multiboot_module_t)) {
+        const multiboot_module_t* modules =
+            (const multiboot_module_t*)(uintptr_t)info->mods_addr;
+        TRACK_END((uint64_t)info->mods_addr +
+                  (uint64_t)info->mods_count * sizeof(multiboot_module_t));
+        for (uint32_t i = 0; i < info->mods_count; i++) {
+            TRACK_END(modules[i].mod_end);
+            TRACK_END(cstring_end(modules[i].string));
+        }
+    }
+    if ((info->flags & (MULTIBOOT_INFO_AOUT_SYMS |
+                        MULTIBOOT_INFO_ELF_SHDR)) != 0) {
+        uint32_t first;
+        uint32_t second;
+        uint32_t address;
+        __builtin_memcpy(&first, &info->syms[0], sizeof(first));
+        __builtin_memcpy(&second, &info->syms[4], sizeof(second));
+        __builtin_memcpy(&address, &info->syms[8], sizeof(address));
+        if ((info->flags & MULTIBOOT_INFO_AOUT_SYMS) != 0) {
+            end = (uint64_t)address + first + second;
+        } else if (second != 0 && first <= UINT32_MAX / second) {
+            end = (uint64_t)address + (uint64_t)first * second;
+        } else {
+            end = address;
+        }
+        TRACK_END(end);
+    }
+    if ((info->flags & MULTIBOOT_INFO_DRIVES) != 0) {
+        TRACK_END((uint64_t)info->drives_addr + info->drives_length);
+    }
+    if ((info->flags & MULTIBOOT_INFO_CONFIG) != 0) {
+        TRACK_END((uint64_t)info->config_table + FRAME_SIZE);
+    }
+    if ((info->flags & MULTIBOOT_INFO_BOOT_LOADER) != 0) {
+        TRACK_END(cstring_end(info->boot_loader_name));
+    }
+    if ((info->flags & MULTIBOOT_INFO_APM) != 0) {
+        TRACK_END((uint64_t)info->apm_table + 20U);
+    }
+    if ((info->flags & MULTIBOOT_INFO_VBE) != 0) {
+        TRACK_END((uint64_t)info->vbe_control_info + 512U);
+        TRACK_END((uint64_t)info->vbe_mode_info + 256U);
+    }
+    if ((info->flags & MULTIBOOT_INFO_FRAMEBUFFER) != 0 &&
+        info->framebuffer_pitch != 0 && info->framebuffer_height != 0) {
+        uint64_t size = (uint64_t)info->framebuffer_pitch *
+                        info->framebuffer_height;
+        if (size <= MAX_PHYS_ADDR &&
+            info->framebuffer_addr <= MAX_PHYS_ADDR - size) {
+            TRACK_END(info->framebuffer_addr + size);
+        }
+    }
+
+#undef TRACK_END
+    return highest;
+}
+
 static int bitmap_overlaps_boot_data(uint64_t start, uint64_t end) {
     const multiboot_info_t* info = bitmap_info;
     uint64_t data_end;
@@ -508,7 +578,7 @@ int pmm_init(uint32_t magic, uint32_t mb_info_addr) {
 
     bitmap_bytes = ((uint64_t)total_frames + 7U) / 8U;
     bitmap_required_bytes = bitmap_bytes;
-    bitmap_search_floor = align_up_page((uint64_t)(uintptr_t)_kernel_end);
+    bitmap_search_floor = align_up_page(highest_boot_data_end(\n        info, mb_info_addr) > (uint64_t)(uintptr_t)_kernel_end ?\n        highest_boot_data_end(info, mb_info_addr) :\n        (uint64_t)(uintptr_t)_kernel_end);
     selected_bitmap_start = 0;
     selected_bitmap_end = 0;
     bitmap_info = info;
