@@ -611,9 +611,10 @@ int pmm_init(uint32_t magic, uint32_t mb_info_addr) {
 
     available_before_reserve = total_frames - used_frames;
     kernel_start = (uintptr_t)_kernel_start;
-    kernel_end_addr = bitmap_end;
+    kernel_end_addr = (uintptr_t)_kernel_end;
     reserve_range(0, 0x00100000);
     reserve_range(kernel_start, kernel_end_addr);
+    reserve_range(selected_bitmap_start, selected_bitmap_end);
     reserve_range(mb_info_addr, (uint64_t)mb_info_addr + sizeof(*info));
     reserve_range(info->mmap_addr,
                   (uint64_t)info->mmap_addr + info->mmap_length);
