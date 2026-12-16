@@ -24,6 +24,7 @@ Il kernel è scritto principalmente in **C freestanding** e **Assembly NASM**. I
 - [Test e debugging](#test-e-debugging)
 - [Struttura della repository](#struttura-della-repository)
 - [Roadmap](#roadmap)
+- [Piano operativo v0.1](docs/PROJECT_PLAN.md)
 - [Contribuire](#contribuire)
 - [Licenza](#licenza)
 - [Sviluppo assistito da AI](#sviluppo-assistito-da-ai)
@@ -640,7 +641,7 @@ Interfaccia grafica, rete/TCP/IP, boot UEFI, SMP, USB nativo, AHCI/DMA, audio, F
 
 ## Roadmap
 
-La roadmap di riferimento è [GingerOS v0.1 — prima versione provabile in QEMU](#obiettivo-di-rilascio-gingeros-v01-prima-versione-provabile-in-qemu). È suddivisa in sette fasi, ciascuna con attività aperte e criteri di completamento. Le voci completate indicano funzionalità presenti o test già eseguiti; non implicano copertura totale.
+La roadmap di riferimento è [GingerOS v0.1 — prima versione provabile in QEMU](#obiettivo-di-rilascio-gingeros-v01-prima-versione-provabile-in-qemu). È suddivisa in sette fasi, ciascuna con attività aperte e criteri di completamento. Per l'ordine operativo, le priorità P0/P1/P2, le dipendenze e il backlog verificabile, consulta il [Piano operativo v0.1](docs/PROJECT_PLAN.md). Le voci completate indicano funzionalità presenti o test già eseguiti; non implicano copertura totale.
 
 ## Contribuire
 
