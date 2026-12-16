@@ -122,4 +122,4 @@ Non iniziare GUI, TCP/IP, UEFI, SMP, USB nativo, AHCI/DMA, audio, FAT32 o compat
 
 ## Prossimo incremento consigliato
 
-Dopo l'approvazione e l'integrazione della documentazione, aprire il lavoro tecnico con un audit mirato della fase 1 e 2. Il primo incremento dovrebbe produrre una matrice di test PMM sintetici e una verifica del boot ISO, senza introdurre ancora il loader ELF.
+Con il piano operativo già integrato in `master`, il prossimo incremento tecnico è un audit mirato delle fasi 1 e 2. L'issue [#9 — Hardening di paging e heap](https://github.com/CelestialCorp/GingerOS/issues/9) mantiene tracciate le verifiche preliminari di memoria. Il primo incremento dovrebbe completare la matrice di test PMM sintetici e la verifica del boot ISO, senza introdurre ancora il loader ELF.
