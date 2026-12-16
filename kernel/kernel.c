@@ -47,7 +47,8 @@ static int pmm_self_test(void) {
     uint32_t free_before = pmm_get_free_frames();
     uint32_t frame;
 
-    if (bitmap_start == 0 || bitmap_end <= bitmap_start) {
+    if (pmm_memory_map_self_test() != 0 ||
+        bitmap_start == 0 || bitmap_end <= bitmap_start) {
         return -1;
     }
 
