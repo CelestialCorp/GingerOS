@@ -15,6 +15,8 @@ Il kernel è scritto principalmente in **C freestanding** e **Assembly NASM**. I
 ## Indice
 
 - [Panoramica](#panoramica)
+- [Stato attuale](#stato-attuale)
+- [Prova rapida in QEMU](#prova-rapida-in-qemu)
 - [Architettura](#architettura)
 - [Funzionalità e stato](#funzionalità-e-stato)
 - [Requisiti](#requisiti)
@@ -40,6 +42,49 @@ Il progetto si concentra sui seguenti argomenti:
 - test ripetibili in ambiente virtualizzato.
 
 Il codice è in evoluzione. La presenza di un modulo non implica che ogni sua funzionalità sia completa, sicura o verificata su hardware fisico. La tabella [Funzionalità e stato](#funzionalità-e-stato) distingue implementazione e copertura dei test.
+
+## Stato attuale
+
+GingerOS è **avviabile e verificato in QEMU**, ma resta un progetto sperimentale. La pipeline GitHub Actions disponibile esegue:
+
+- compilazione del kernel e generazione della ISO BIOS;
+- self-test del kernel in QEMU;
+- test FAT16/VFS, compresi controlli di persistenza su riavvii controllati;
+- test end-to-end della tastiera PS/2 e dell'input della shell.
+
+L'ultima verifica post-merge documentata (16 dicembre 2026) ha superato tutti questi passaggi con QEMU TCG. Questo risultato non equivale a una certificazione del kernel, non copre ogni caso limite e non dimostra il funzionamento su hardware fisico.
+
+**Cosa puoi provare già adesso:** avvio del kernel, output VGA/seriale, shell, tastiera PS/2 emulata e operazioni FAT16 sul disco virtuale. L'esecuzione di programmi ELF generici da Ring 3 non è ancora disponibile: i test userspace utilizzano payload Assembly inclusi nel progetto.
+
+## Prova rapida in QEMU
+
+Se hai già installato i requisiti elencati nella sezione [Requisiti](#requisiti), puoi compilare e avviare GingerOS con:
+
+```bash
+git clone https://github.com/CelestialCorp/GingerOS.git
+cd GingerOS
+make clean all
+make image
+make run
+```
+
+Questo avvia il kernel direttamente e collega un disco FAT16 virtuale. Per provare il percorso di avvio BIOS tramite GRUB, usa invece:
+
+```bash
+make bios-iso
+make run-iso
+```
+
+La ISO generata è `build/myos-bios.iso`; l'immagine disco è `build/disk.img`. Entrambe sono artefatti locali generati e non vengono aggiunti automaticamente alla repository. Per eseguire le verifiche automatiche:
+
+```bash
+make test
+make test-fs
+make test-keyboard
+```
+
+Per interrompere una sessione QEMU, chiudi la finestra dell'emulatore oppure interrompi il processo dal terminale da cui è stato avviato. Esegui i test soltanto sulle immagini virtuali create dagli script del progetto, non su dischi o partizioni reali.
+
 
 ## Architettura
 
@@ -595,18 +640,7 @@ Interfaccia grafica, rete/TCP/IP, boot UEFI, SMP, USB nativo, AHCI/DMA, audio, F
 
 ## Roadmap
 
-La roadmap seguente è una sintesi delle lacune e delle priorità riportate nella documentazione esistente e confermate dal codice. Non rappresenta una promessa di rilascio.
-
-| Priorità | Attività | Motivazione |
-|---|---|---|
-| Alta | Ampliare i test dei task Ring 3 | Estendere i casi oltre i payload Assembly e il percorso PIT/lifecycle già verificati in QEMU |
-| Alta | Ampliare i test delle system call | Aggiungere casi cross-page e ulteriori limiti dei buffer |
-| Completata | Correggere e testare errori FAT16/VFS | Slot VFS riservato prima di `O_TRUNC`; unlink con validazione, rollback possibile e test di catena condivisa, descriptor esauriti e cluster riutilizzati. Rimane da aggiungere fault injection ATA |
-| Alta | Ampliare la copertura dei test automatici | Aggiungere casi limite per paging, system call e lifecycle mantenendo test QEMU ripetibili |
-| Media | Unificare la gestione `panic()` | Rimuovere implementazioni duplicate e file non collegati dal build corrente |
-| Media | Migliorare la shell | Parser, gestione degli errori e separazione della logica |
-| Futura | FAT32, networking e GUI | Sottosistemi non presenti nel codice corrente |
-| Futura | Boot UEFI e supporto hardware più ampio | Estendere oltre il percorso BIOS/Legacy e i dispositivi emulati |
+La roadmap di riferimento è [GingerOS v0.1 — prima versione provabile in QEMU](#obiettivo-di-rilascio-gingeros-v01-prima-versione-prova-bile-in-qemu). È suddivisa in sette fasi, ciascuna con attività aperte e criteri di completamento. Le voci completate indicano funzionalità presenti o test già eseguiti; non implicano copertura totale.
 
 ## Contribuire
 
