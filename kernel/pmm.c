@@ -586,6 +586,55 @@ static void reserve_range(uint64_t start, uint64_t end) {
     }
 }
 
+int pmm_memory_map_self_test(void) {
+    uint8_t test_bitmap[2] = {0xFF, 0xFF};
+    uint8_t test_allocations[2] = {0, 0};
+    uint8_t* saved_bitmap = frame_bitmap;
+    uint8_t* saved_allocations = allocation_bitmap;
+    uint32_t saved_total_frames = total_frames;
+    uint32_t saved_used_frames = used_frames;
+    uint32_t saved_last_free_frame = last_free_frame;
+    int result = 0;
+
+    frame_bitmap = test_bitmap;
+    allocation_bitmap = test_allocations;
+    total_frames = 16;
+    used_frames = 16;
+    last_free_frame = 0;
+
+    /* Two available ranges leave a deliberate hole at frames 6-8. */
+    mark_available_region(0, 6U * FRAME_SIZE,
+                          MULTIBOOT_MEMORY_AVAILABLE);
+    mark_available_region(9U * FRAME_SIZE, 16U * FRAME_SIZE,
+                          MULTIBOOT_MEMORY_AVAILABLE);
+
+    /* A reserved map entry must win even when it overlaps available RAM. */
+    mark_reserved_region(3U * FRAME_SIZE, 4U * FRAME_SIZE, 2U);
+
+    /* Simulate a Multiboot module payload inside otherwise available RAM. */
+    reserve_range(10U * FRAME_SIZE, 11U * FRAME_SIZE);
+
+    for (uint32_t frame = 0; frame < 16; frame++) {
+        int expected_used = frame == 3 || (frame >= 6 && frame <= 8) ||
+                            frame == 10;
+        if (bitmap_is_used(frame) != expected_used) {
+            result = -1;
+            break;
+        }
+    }
+
+    if (used_frames != 5U) {
+        result = -1;
+    }
+
+    frame_bitmap = saved_bitmap;
+    allocation_bitmap = saved_allocations;
+    total_frames = saved_total_frames;
+    used_frames = saved_used_frames;
+    last_free_frame = saved_last_free_frame;
+    return result;
+}
+
 int pmm_init(uint32_t magic, uint32_t mb_info_addr) {
     const multiboot_info_t* info;
     uint64_t bitmap_bytes;
