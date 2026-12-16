@@ -13,6 +13,7 @@
 typedef void (*mmap_callback_t)(uint64_t start, uint64_t end, uint32_t type);
 
 static uint8_t* frame_bitmap;
+static uint8_t* allocation_bitmap;
 static uint32_t total_frames;
 static uint32_t used_frames;
 static uint32_t last_free_frame;
@@ -477,6 +478,19 @@ static int bitmap_is_used(uint32_t frame) {
     return (frame_bitmap[frame >> 3] & (uint8_t)(1U << (frame & 7U))) != 0;
 }
 
+static int bitmap_is_allocated(uint32_t frame) {
+    return (allocation_bitmap[frame >> 3] &
+            (uint8_t)(1U << (frame & 7U))) != 0;
+}
+
+static void set_frame_allocated(uint32_t frame) {
+    allocation_bitmap[frame >> 3] |= (uint8_t)(1U << (frame & 7U));
+}
+
+static void clear_frame_allocated(uint32_t frame) {
+    allocation_bitmap[frame >> 3] &= (uint8_t)~(1U << (frame & 7U));
+}
+
 static void set_frame_used(uint32_t frame) {
     uint8_t mask = (uint8_t)(1U << (frame & 7U));
     uint8_t* byte = &frame_bitmap[frame >> 3];
@@ -494,6 +508,13 @@ static void set_frame_free(uint32_t frame) {
     if ((*byte & mask) != 0) {
         *byte &= (uint8_t)~mask;
         used_frames--;
+    }
+}
+
+static void mark_reserved_region(uint64_t start, uint64_t end,
+                                 uint32_t type) {
+    if (type != MULTIBOOT_MEMORY_AVAILABLE) {
+        reserve_range(start, end);
     }
 }
 
@@ -582,7 +603,7 @@ int pmm_init(uint32_t magic, uint32_t mb_info_addr) {
     }
 
     bitmap_bytes = ((uint64_t)total_frames + 7U) / 8U;
-    bitmap_required_bytes = bitmap_bytes;
+    bitmap_required_bytes = bitmap_bytes * 2U;
     bitmap_search_floor = align_up_page(highest_boot_data_end(
         info, mb_info_addr) > (uint64_t)(uintptr_t)_kernel_end ?
         highest_boot_data_end(info, mb_info_addr) :
@@ -599,13 +620,16 @@ int pmm_init(uint32_t magic, uint32_t mb_info_addr) {
 
     bitmap_end = (uint32_t)selected_bitmap_end;
     frame_bitmap = (uint8_t*)(uintptr_t)(uint32_t)selected_bitmap_start;
+    allocation_bitmap = frame_bitmap + bitmap_bytes;
     for (uint64_t i = 0; i < bitmap_bytes; i++) {
         frame_bitmap[i] = 0xFF;
+        allocation_bitmap[i] = 0;
     }
     used_frames = total_frames;
     last_free_frame = 0;
 
-    if (mmap_walk(mb_info_addr, mark_available_region) != 0) {
+    if (mmap_walk(mb_info_addr, mark_available_region) != 0 ||
+        mmap_walk(mb_info_addr, mark_reserved_region) != 0) {
         return -1;
     }
 
@@ -653,6 +677,7 @@ uint32_t pmm_alloc_frame(void) {
         }
         if (!bitmap_is_used(frame)) {
             set_frame_used(frame);
+            set_frame_allocated(frame);
             last_free_frame = frame + 1U;
             if (last_free_frame >= total_frames) {
                 last_free_frame = 0;
@@ -686,6 +711,7 @@ uint32_t pmm_alloc_frame_below(uint32_t max_addr) {
         }
         if (!bitmap_is_used(frame)) {
             set_frame_used(frame);
+            set_frame_allocated(frame);
             last_free_frame = frame + 1U;
             if (last_free_frame >= total_frames) {
                 last_free_frame = 0;
@@ -698,17 +724,23 @@ uint32_t pmm_alloc_frame_below(uint32_t max_addr) {
 }
 
 void pmm_free_frame(uint32_t phys_addr) {
-    uint32_t frame = phys_addr / FRAME_SIZE;
+    uint32_t frame;
 
-    if (frame == 0 || frame >= total_frames || frame_bitmap == NULL) {
+    if ((phys_addr & (FRAME_SIZE - 1U)) != 0 ||
+        phys_addr == 0 || frame_bitmap == NULL ||
+        allocation_bitmap == NULL) {
         return;
     }
 
-    if (bitmap_is_used(frame)) {
-        set_frame_free(frame);
-        if (frame < last_free_frame) {
-            last_free_frame = frame;
-        }
+    frame = phys_addr / FRAME_SIZE;
+    if (frame >= total_frames || !bitmap_is_allocated(frame)) {
+        return;
+    }
+
+    clear_frame_allocated(frame);
+    set_frame_free(frame);
+    if (frame < last_free_frame) {
+        last_free_frame = frame;
     }
 }
 
