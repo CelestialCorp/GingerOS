@@ -478,7 +478,120 @@ Dopo aver inizializzato la bitmap, il PMM riserva:
 
 La suite PMM verifica inoltre che gli estremi della bitmap siano validi e che il frame restituito dal test di allocazione non ricada nell'intervallo occupato dalla bitmap.
 
-**Ambito e limiti:** la nuova logica è stata implementata ma deve ancora superare build e test QEMU nella CI. Le riserve opzionali vengono applicate quando i rispettivi flag Multiboot sono presenti. La configuration table viene prudenzialmente coperta con una pagina; il firmware può descrivere dati ROM con layout specifici che non sono verificabili dal solo test QEMU. Non è ancora presente un test con memory map sintetica contenente buchi e moduli Multiboot artificiali: la selezione di una regione con hole va quindi considerata coperta da revisione del codice, non da fault injection dedicata.
+**Ambito e limiti:** la modifica è stata integrata in `master` e la CI post-merge del 16 dicembre 2026 è terminata con successo, includendo build, test kernel, FAT16/VFS e tastiera in QEMU TCG. Le riserve opzionali vengono applicate quando i rispettivi flag Multiboot sono presenti. La configuration table viene prudenzialmente coperta con una pagina; il firmware può descrivere dati ROM con layout specifici che non sono verificabili dal solo test QEMU. Non è ancora presente un test con memory map sintetica contenente buchi e moduli Multiboot artificiali: questi casi restano da coprire con test dedicati e non vanno considerati verificati dalla CI corrente.
+
+## Obiettivo di rilascio: GingerOS v0.1 (prima versione provabile in QEMU)
+
+Il traguardo v0.1 è una versione sperimentale che un utente può avviare e provare in QEMU con una procedura documentata. **Non** significa un sistema operativo general-purpose, compatibile con hardware fisico o pronto per l'uso quotidiano.
+
+La roadmap è organizzata per dipendenze. Le voci indicate come presenti descrivono codice già disponibile; non implicano che ogni caso limite sia coperto dai test.
+
+### Fase 1 — Stabilizzazione del kernel
+
+- [x] Bootstrap BIOS/GRUB e Multiboot v1.
+- [x] GDT, IDT, PIC, eccezioni e interrupt di base.
+- [x] PIT e output diagnostico VGA/seriale.
+- [ ] Rivedere i percorsi di inizializzazione fallita e la gestione panic.
+- [ ] Unificare le implementazioni duplicate di `panic()` e rimuovere codice non collegato al build, dopo averne verificato i riferimenti.
+- [ ] Eseguire e documentare un avvio completo della ISO GRUB, non soltanto il caricamento diretto di `kernel.elf`.
+
+**Criterio di completamento:** avvio ripetibile tramite ISO e gestione diagnosticabile degli errori di inizializzazione.
+
+### Fase 2 — Memoria fisica e virtuale
+
+- [x] PMM a bitmap e selezione della bitmap in una regione disponibile della memory map Multiboot.
+- [x] Riserva del kernel, bitmap e principali strutture/payload Multiboot.
+- [x] Test di base PMM e heap nella suite QEMU.
+- [ ] Aggiungere memory map sintetiche con buchi, regioni sovrapposte e limiti.
+- [ ] Aggiungere test con moduli Multiboot e payload opzionali artificiali.
+- [ ] Rendere `kfree()` capace di validare che il puntatore sia esattamente l'inizio di un blocco allocato.
+- [ ] Impedire che `pmm_free_frame()` liberi frame riservati o non allocati, verificando prima il contratto dell'API.
+- [ ] Ampliare i test di paging: limiti degli indirizzi, fallimenti parziali e rilascio delle risorse.
+- [ ] Testare esplicitamente l'esaurimento e il recupero dei frame e dei blocchi heap.
+
+**Criterio di completamento:** test deterministici per allocazione, riserve, errori e recupero; nessun caso verificato deve poter liberare memoria riservata.
+
+### Fase 3 — Processi e userspace
+
+- [x] Scheduler round-robin, context switch e infrastruttura Ring 3 sperimentale.
+- [x] System call di base: `SYS_WRITE`, `SYS_YIELD`, `SYS_GET_TICKS`, `SYS_EXIT`.
+- [x] Test QEMU dei payload Ring 3 inclusi nel repository e della preemption PIT.
+- [ ] Definire un formato eseguibile e implementare un loader ELF32 validando header, segmenti, dimensioni e indirizzi.
+- [ ] Caricare un programma da un file FAT16 invece che soltanto da payload incorporati.
+- [ ] Definire ABI, stack iniziale e passaggio degli argomenti (`argc/argv`).
+- [ ] Aggiungere system call controllate per apertura, lettura, scrittura e chiusura file.
+- [ ] Completare il ciclo di vita dei processi: attesa, codici di uscita, errori e pulizia di tutte le risorse.
+- [ ] Aggiungere test per input non valido e isolamento tra processi.
+
+**Criterio di completamento:** un piccolo eseguibile ELF memorizzato sul disco virtuale viene caricato ed eseguito in Ring 3 e termina senza lasciare risorse allocate.
+
+### Fase 4 — Driver essenziali per QEMU
+
+- [x] VGA testuale, COM1, PIT, tastiera PS/2 e ATA PIO LBA28 per il dispositivo IDE previsto.
+- [ ] Gestire tasti estesi e frecce; separare la traduzione dei tasti dal driver e introdurre almeno il layout italiano.
+- [ ] Verificare timeout ed error path del driver ATA con test controllati.
+- [ ] Documentare il profilo hardware QEMU supportato e i dispositivi richiesti per l'avvio.
+- [ ] Aggiungere enumerazione PCI solo se necessaria per identificare in modo robusto i dispositivi supportati.
+
+USB nativo, AHCI, DMA e audio non sono requisiti per v0.1: possono restare attività successive.
+
+**Criterio di completamento:** tastiera e disco virtuale funzionano nel profilo QEMU documentato e gli errori dei driver non bloccano silenziosamente il kernel.
+
+### Fase 5 — Filesystem e shell
+
+- [x] VFS e FAT16 con lettura/scrittura, directory annidate, seek, truncation e unlink.
+- [x] Comandi shell di base per navigare e manipolare file e directory.
+- [x] Test QEMU di persistenza su riavvii controllati della stessa immagine.
+- [ ] Aggiungere fault injection per errori ATA e verificare i percorsi di rollback.
+- [ ] Documentare chiaramente i limiti di consistenza: niente journaling o garanzia di recovery dopo spegnimento improvviso.
+- [ ] Migliorare parser, messaggi di errore e gestione degli input non validi.
+- [ ] Aggiungere history e completamento TAB se stabili e compatibili con l'input non bloccante.
+- [ ] Integrare nella shell i comandi necessari a lanciare e monitorare i programmi userspace quando il loader sarà disponibile.
+
+FAT32 e Long File Names non sono necessari per la prima release.
+
+**Criterio di completamento:** operazioni filesystem ripetibili in QEMU, errori riportati chiaramente e comandi documentati.
+
+### Fase 6 — ISO e distribuzione di prova
+
+- [x] Target Makefile per build, immagine FAT16, ISO BIOS e avvio QEMU.
+- [x] Istruzioni di build ed esecuzione di base.
+- [ ] Verificare da zero la procedura documentata su un ambiente Linux pulito.
+- [ ] Automatizzare un test di boot della ISO GRUB in QEMU nella CI.
+- [ ] Pubblicare la ISO BIOS come artifact scaricabile della CI o come asset di una GitHub Release.
+- [ ] Fornire una configurazione QEMU predefinita con RAM, disco, seriale e input coerenti con i test.
+- [ ] Aggiungere uno script semplice per avviare la ISO e indicare come uscire da QEMU.
+- [ ] Preparare note di rilascio v0.1 con funzionalità, requisiti e limitazioni note.
+
+**Criterio di completamento:** scaricare la ISO e avviarla seguendo la guida, senza dover compilare o modificare il sorgente.
+
+### Fase 7 — Verifica e criteri di accettazione
+
+- [x] CI GitHub Actions con build, test kernel, test FAT16/VFS e test tastiera in QEMU TCG.
+- [ ] Estendere la CI ai test PMM sintetici e al boot della ISO.
+- [ ] Eseguire test con più configurazioni di RAM e dimensioni disco virtuale.
+- [ ] Eseguire test di stabilità prolungati e controllare timeout, panic e log.
+- [ ] Verificare che ogni funzionalità dichiarata nella release abbia un test o sia esplicitamente indicata come non verificata.
+- [ ] Configurare protezione di `master` e richiesta di CI verde prima del merge, se disponibile per il repository.
+- [ ] Verificare la licenza del progetto e aggiungere un file `LICENSE` prima di distribuire il codice.
+
+#### Definition of Done — v0.1
+
+La v0.1 può essere dichiarata pronta per la prova quando:
+
+1. La ISO BIOS si avvia in QEMU tramite GRUB.
+2. Il kernel inizializza CPU, interrupt e memoria senza errori.
+3. PMM, heap e paging superano i test dedicati, inclusi i casi di errore prioritari.
+4. Un programma ELF caricato dal disco viene eseguito in Ring 3 e può terminare correttamente.
+5. La shell permette di esplorare e modificare il filesystem FAT16.
+6. La tastiera emulata consente l'interazione con la shell.
+7. I test CI richiesti terminano con successo e i log sono consultabili.
+8. Una ISO scaricabile e istruzioni riproducibili permettono a un'altra persona di avviare GingerOS in QEMU.
+9. README e note di rilascio dichiarano con precisione limitazioni e funzionalità non verificate.
+
+#### Fuori ambito per v0.1
+
+Interfaccia grafica, rete/TCP/IP, boot UEFI, SMP, USB nativo, AHCI/DMA, audio, FAT32 e compatibilità estesa con hardware fisico. Queste funzionalità potranno essere pianificate dopo la prima release provabile.
 
 ## Roadmap
 
