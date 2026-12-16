@@ -369,6 +369,17 @@ static void find_bitmap_region(uint64_t start, uint64_t end,
     }
 }
 
+static void reject_bitmap_reserved_overlap(uint64_t start, uint64_t end,
+                                           uint32_t type) {
+    if (type != MULTIBOOT_MEMORY_AVAILABLE &&
+        selected_bitmap_start != 0 &&
+        ranges_overlap_u64(selected_bitmap_start, selected_bitmap_end,
+                           start, end)) {
+        selected_bitmap_start = 0;
+        selected_bitmap_end = 0;
+    }
+}
+
 static void reserve_cstring(uint32_t address) {
     const volatile char* string;
     uint64_t length = 0;
@@ -613,6 +624,7 @@ int pmm_init(uint32_t magic, uint32_t mb_info_addr) {
     bitmap_info = info;
     if (bitmap_search_floor == UINT64_MAX ||
         mmap_walk(mb_info_addr, find_bitmap_region) != 0 ||
+        mmap_walk(mb_info_addr, reject_bitmap_reserved_overlap) != 0 ||
         selected_bitmap_start == 0 ||
         selected_bitmap_end <= selected_bitmap_start) {
         return -1;
