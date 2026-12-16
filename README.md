@@ -465,6 +465,21 @@ La revisione del branch `master` ha confermato che la documentazione delle funzi
 
 **Ambito della verifica:** questo audit è stato svolto leggendo i file, il `Makefile`, gli script di test e l'albero Git tramite GitHub. In questa revisione remota non è stata eseguita una nuova compilazione né avviata QEMU. I risultati di `make test` e `make test-fs` riportati sopra sono quelli documentati nella revisione precedente, non una nuova esecuzione del 12 dicembre 2026.
 
+### Verifica PMM e riserve Multiboot (15 dicembre 2026)
+
+Il PMM ora seleziona la bitmap cercando una regione di memoria dichiarata **available** nella memory map Multiboot che contenga per intero l'area richiesta, allineata a pagina e successiva alla fine del kernel. Se non esiste una regione contigua adeguata, l'inizializzazione fallisce invece di scrivere in un intervallo non verificato.
+
+Dopo aver inizializzato la bitmap, il PMM riserva:
+- kernel, bitmap, struttura principale `multiboot_info_t` e memory map;
+- descrittori e contenuti dei moduli, comprese le relative stringhe;
+- command line, nome del bootloader e tabella delle unità;
+- tabelle simboli A.OUT/ELF, dati APM e strutture VBE;
+- pagina associata alla configuration table e memoria framebuffer quando descritta dai flag Multiboot.
+
+La suite PMM verifica inoltre che gli estremi della bitmap siano validi e che il frame restituito dal test di allocazione non ricada nell'intervallo occupato dalla bitmap.
+
+**Ambito e limiti:** la nuova logica è stata implementata ma deve ancora superare build e test QEMU nella CI. Le riserve opzionali vengono applicate quando i rispettivi flag Multiboot sono presenti. La configuration table viene prudenzialmente coperta con una pagina; il firmware può descrivere dati ROM con layout specifici che non sono verificabili dal solo test QEMU. Non è ancora presente un test con memory map sintetica contenente buchi e moduli Multiboot artificiali: la selezione di una regione con hole va quindi considerata coperta da revisione del codice, non da fault injection dedicata.
+
 ## Roadmap
 
 La roadmap seguente è una sintesi delle lacune e delle priorità riportate nella documentazione esistente e confermate dal codice. Non rappresenta una promessa di rilascio.

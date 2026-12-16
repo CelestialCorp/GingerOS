@@ -42,10 +42,14 @@ static __attribute__((noreturn)) void halt_kernel(void) {
 }
 
 static int pmm_self_test(void) {
+    uint32_t bitmap_start = pmm_get_bitmap_start();
+    uint32_t bitmap_end = pmm_get_bitmap_end();
     uint32_t free_before = pmm_get_free_frames();
     uint32_t frame = pmm_alloc_frame();
 
-    if (frame == 0 || (frame & (PAGE_SIZE - 1U)) != 0 ||
+    if (bitmap_start == 0 || bitmap_end <= bitmap_start ||
+        (frame >= bitmap_start && frame < bitmap_end) ||
+        frame == 0 || (frame & (PAGE_SIZE - 1U)) != 0 ||
         pmm_get_free_frames() + 1U != free_before) {
         if (frame != 0) {
             pmm_free_frame(frame);
