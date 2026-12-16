@@ -635,6 +635,11 @@ int pmm_memory_map_self_test(void) {
     uint32_t saved_total_frames = total_frames;
     uint32_t saved_used_frames = used_frames;
     uint32_t saved_last_free_frame = last_free_frame;
+    const multiboot_info_t* saved_bitmap_info = bitmap_info;
+    uint64_t saved_bitmap_required_bytes = bitmap_required_bytes;
+    uint64_t saved_bitmap_search_floor = bitmap_search_floor;
+    uint64_t saved_selected_bitmap_start = selected_bitmap_start;
+    uint64_t saved_selected_bitmap_end = selected_bitmap_end;
     int result = 0;
 
     frame_bitmap = test_bitmap;
@@ -703,6 +708,40 @@ int pmm_memory_map_self_test(void) {
         result = -1;
     }
 
+    /*
+     * The first otherwise-usable candidate overlaps a reserved map entry.
+     * Selection must continue after that entry instead of failing PMM init.
+     */
+    synthetic_info.mmap_length =
+        2U * sizeof(multiboot_mmap_entry_t);
+    synthetic_entries[0].size =
+        sizeof(multiboot_mmap_entry_t) - sizeof(uint32_t);
+    synthetic_entries[0].addr = 0x00200000U;
+    synthetic_entries[0].len = 0x10000U;
+    synthetic_entries[0].type = MULTIBOOT_MEMORY_AVAILABLE;
+    synthetic_entries[1].size =
+        sizeof(multiboot_mmap_entry_t) - sizeof(uint32_t);
+    synthetic_entries[1].addr = 0x00200000U;
+    synthetic_entries[1].len = 0x2000U;
+    synthetic_entries[1].type = 2U;
+
+    bitmap_info = &synthetic_info;
+    bitmap_search_floor = 0x00200000U;
+    bitmap_required_bytes = 0x1000U;
+    selected_bitmap_start = 0;
+    selected_bitmap_end = 0;
+    if (mmap_walk((uint32_t)(uintptr_t)&synthetic_info,
+                  find_bitmap_region) != 0 ||
+        selected_bitmap_start != 0x00202000U ||
+        selected_bitmap_end != 0x00203000U) {
+        result = -1;
+    }
+
+    bitmap_info = saved_bitmap_info;
+    bitmap_required_bytes = saved_bitmap_required_bytes;
+    bitmap_search_floor = saved_bitmap_search_floor;
+    selected_bitmap_start = saved_selected_bitmap_start;
+    selected_bitmap_end = saved_selected_bitmap_end;
     frame_bitmap = saved_bitmap;
     allocation_bitmap = saved_allocations;
     total_frames = saved_total_frames;
