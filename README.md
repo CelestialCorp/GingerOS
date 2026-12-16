@@ -640,7 +640,7 @@ Interfaccia grafica, rete/TCP/IP, boot UEFI, SMP, USB nativo, AHCI/DMA, audio, F
 
 ## Roadmap
 
-La roadmap di riferimento è [GingerOS v0.1 — prima versione provabile in QEMU](#obiettivo-di-rilascio-gingeros-v01-prima-versione-prova-bile-in-qemu). È suddivisa in sette fasi, ciascuna con attività aperte e criteri di completamento. Le voci completate indicano funzionalità presenti o test già eseguiti; non implicano copertura totale.
+La roadmap di riferimento è [GingerOS v0.1 — prima versione provabile in QEMU](#obiettivo-di-rilascio-gingeros-v01-prima-versione-provabile-in-qemu). È suddivisa in sette fasi, ciascuna con attività aperte e criteri di completamento. Le voci completate indicano funzionalità presenti o test già eseguiti; non implicano copertura totale.
 
 ## Contribuire
 
