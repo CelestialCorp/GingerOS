@@ -344,10 +344,21 @@ static uint64_t align_up_page(uint64_t value) {
     return (value + FRAME_SIZE - 1U) & ~(uint64_t)(FRAME_SIZE - 1U);
 }
 
+static uint64_t bitmap_candidate_conflict_end;
+
+static void find_bitmap_candidate_conflict(uint64_t start, uint64_t end,
+                                           uint32_t type) {
+    if (type != MULTIBOOT_MEMORY_AVAILABLE &&
+        ranges_overlap_u64(selected_bitmap_start, selected_bitmap_end,
+                           start, end) &&
+        end > bitmap_candidate_conflict_end) {
+        bitmap_candidate_conflict_end = end;
+    }
+}
+
 static void find_bitmap_region(uint64_t start, uint64_t end,
                                uint32_t type) {
     uint64_t candidate;
-    uint64_t candidate_end;
 
     if (type != MULTIBOOT_MEMORY_AVAILABLE || end <= bitmap_search_floor) {
         return;
@@ -355,29 +366,43 @@ static void find_bitmap_region(uint64_t start, uint64_t end,
 
     candidate = align_up_page(start > bitmap_search_floor ?
                               start : bitmap_search_floor);
-    candidate_end = align_up_page(candidate + bitmap_required_bytes);
-    if (candidate == UINT64_MAX || candidate_end < candidate ||
-        candidate_end > end || candidate_end > UINT32_MAX ||
-        bitmap_overlaps_boot_data(candidate, candidate_end)) {
-        return;
-    }
+    while (candidate != UINT64_MAX &&
+           candidate <= UINT32_MAX &&
+           bitmap_required_bytes <= UINT64_MAX - candidate) {
+        uint64_t candidate_end = align_up_page(
+            candidate + bitmap_required_bytes);
 
-    if (selected_bitmap_start == 0 ||
-        candidate < selected_bitmap_start) {
+        if (candidate_end <= candidate || candidate_end > end ||
+            candidate_end > UINT32_MAX) {
+            return;
+        }
+
+        if (bitmap_overlaps_boot_data(candidate, candidate_end)) {
+            if (candidate > UINT64_MAX - FRAME_SIZE) {
+                return;
+            }
+            candidate = align_up_page(candidate + FRAME_SIZE);
+            continue;
+        }
+
         selected_bitmap_start = candidate;
         selected_bitmap_end = candidate_end;
-    }
-}
+        bitmap_candidate_conflict_end = 0;
+        if (mmap_walk((uint32_t)(uintptr_t)bitmap_info,
+                      find_bitmap_candidate_conflict) != 0) {
+            selected_bitmap_start = 0;
+            selected_bitmap_end = 0;
+            return;
+        }
 
-static void reject_bitmap_reserved_overlap(uint64_t start, uint64_t end,
-                                           uint32_t type) {
-    if (type != MULTIBOOT_MEMORY_AVAILABLE &&
-        selected_bitmap_start != 0 &&
-        ranges_overlap_u64(selected_bitmap_start, selected_bitmap_end,
-                           start, end)) {
-        selected_bitmap_start = 0;
-        selected_bitmap_end = 0;
+        if (bitmap_candidate_conflict_end == 0) {
+            return;
+        }
+
+        candidate = align_up_page(bitmap_candidate_conflict_end);
     }
+    selected_bitmap_start = 0;
+    selected_bitmap_end = 0;
 }
 
 static void reserve_cstring(uint32_t address) {
@@ -586,7 +611,23 @@ static void reserve_range(uint64_t start, uint64_t end) {
     }
 }
 
+static uint32_t synthetic_available_entries;
+static uint32_t synthetic_reserved_entries;
+static uint64_t synthetic_available_bytes;
+
+static void count_synthetic_mmap_entry(uint64_t start, uint64_t end,
+                                       uint32_t type) {
+    if (type == MULTIBOOT_MEMORY_AVAILABLE) {
+        synthetic_available_entries++;
+        synthetic_available_bytes += end - start;
+    } else {
+        synthetic_reserved_entries++;
+    }
+}
+
 int pmm_memory_map_self_test(void) {
+    static multiboot_info_t synthetic_info;
+    static multiboot_mmap_entry_t synthetic_entries[3];
     uint8_t test_bitmap[2] = {0xFF, 0xFF};
     uint8_t test_allocations[2] = {0, 0};
     uint8_t* saved_bitmap = frame_bitmap;
@@ -624,6 +665,41 @@ int pmm_memory_map_self_test(void) {
     }
 
     if (used_frames != 5U) {
+        result = -1;
+    }
+
+    /*
+     * Exercise the real Multiboot memory-map parser using complete packed
+     * structures stored in the kernel image, not only region callbacks.
+     */
+    synthetic_info.flags = MULTIBOOT_INFO_MEM_MAP;
+    synthetic_info.mmap_addr =
+        (uint32_t)(uintptr_t)&synthetic_entries[0];
+    synthetic_info.mmap_length = sizeof(synthetic_entries);
+    for (uint32_t i = 0; i < 3; i++) {
+        synthetic_entries[i].size =
+            sizeof(multiboot_mmap_entry_t) - sizeof(uint32_t);
+        synthetic_entries[i].addr = (uint64_t)i * 0x10000U;
+        synthetic_entries[i].len = 0x8000U;
+        synthetic_entries[i].type =
+            i == 1 ? 2U : MULTIBOOT_MEMORY_AVAILABLE;
+    }
+
+    synthetic_available_entries = 0;
+    synthetic_reserved_entries = 0;
+    synthetic_available_bytes = 0;
+    if (mmap_walk((uint32_t)(uintptr_t)&synthetic_info,
+                  count_synthetic_mmap_entry) != 0 ||
+        synthetic_available_entries != 2U ||
+        synthetic_reserved_entries != 1U ||
+        synthetic_available_bytes != 0x10000U) {
+        result = -1;
+    }
+
+    /* A truncated final entry must be rejected without a partial success. */
+    synthetic_info.mmap_length -= 1U;
+    if (mmap_walk((uint32_t)(uintptr_t)&synthetic_info,
+                  count_synthetic_mmap_entry) == 0) {
         result = -1;
     }
 
@@ -673,7 +749,6 @@ int pmm_init(uint32_t magic, uint32_t mb_info_addr) {
     bitmap_info = info;
     if (bitmap_search_floor == UINT64_MAX ||
         mmap_walk(mb_info_addr, find_bitmap_region) != 0 ||
-        mmap_walk(mb_info_addr, reject_bitmap_reserved_overlap) != 0 ||
         selected_bitmap_start == 0 ||
         selected_bitmap_end <= selected_bitmap_start) {
         return -1;
