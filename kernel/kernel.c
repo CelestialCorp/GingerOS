@@ -45,11 +45,22 @@ static int pmm_self_test(void) {
     uint32_t bitmap_start = pmm_get_bitmap_start();
     uint32_t bitmap_end = pmm_get_bitmap_end();
     uint32_t free_before = pmm_get_free_frames();
-    uint32_t frame = pmm_alloc_frame();
+    uint32_t frame;
 
-    if (bitmap_start == 0 || bitmap_end <= bitmap_start ||
+    if (pmm_memory_map_self_test() != 0 ||
+        bitmap_start == 0 || bitmap_end <= bitmap_start) {
+        return -1;
+    }
+
+    /* A reserved bitmap page must never become allocatable. */
+    pmm_free_frame(bitmap_start);
+    if (pmm_get_free_frames() != free_before) {
+        return -1;
+    }
+
+    frame = pmm_alloc_frame();
+    if (frame == 0 || (frame & (PAGE_SIZE - 1U)) != 0 ||
         (frame >= bitmap_start && frame < bitmap_end) ||
-        frame == 0 || (frame & (PAGE_SIZE - 1U)) != 0 ||
         pmm_get_free_frames() + 1U != free_before) {
         if (frame != 0) {
             pmm_free_frame(frame);
@@ -57,6 +68,17 @@ static int pmm_self_test(void) {
         return -1;
     }
 
+    /* Unaligned and duplicate frees must not alter allocator accounting. */
+    pmm_free_frame(frame + 1U);
+    if (pmm_get_free_frames() + 1U != free_before) {
+        pmm_free_frame(frame);
+        return -1;
+    }
+
+    pmm_free_frame(frame);
+    if (pmm_get_free_frames() != free_before) {
+        return -1;
+    }
     pmm_free_frame(frame);
     return pmm_get_free_frames() == free_before ? 0 : -1;
 }

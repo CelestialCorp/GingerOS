@@ -134,7 +134,7 @@ Gli stati descrivono ciò che è presente nel codice e ciò che la suite QEMU è
 | PIT | ✅ Implementato | IRQ0; frequenza iniziale 100 Hz |
 | VGA e COM1 | ✅ Implementato | Output testuale e diagnostica seriale |
 | Tastiera PS/2 | 🚧 Implementata (base) | Inizializzazione i8042, IRQ1, Set 1, Shift/Caps Lock e buffer; layout US, tasti estesi non gestiti |
-| PMM, paging e heap | 🚧 Implementati | Test di base presenti; edge case da ampliare |
+| PMM, paging e heap | 🚧 Implementati | PMM traccia separatamente frame riservati e allocati; test QEMU su free non valido e doppio free. test sintetici PMM per buchi, sovrapposizioni e payload riservati |
 | Scheduler e context switch kernel | 🚧 Implementati | Preemption PIT kernel e Ring 3 verificata nella suite QEMU |
 | Ring 3 e system call | 🚧 Sperimentale | Syscall, yield, exit, fault di protezione e preemption PIT testati; niente loader ELF generale |
 | ATA PIO | 🚧 Implementato per target previsto | Primary master IDE, LBA28 |
@@ -476,9 +476,15 @@ Dopo aver inizializzato la bitmap, il PMM riserva:
 - tabelle simboli A.OUT/ELF, dati APM e strutture VBE;
 - pagina associata alla configuration table e memoria framebuffer quando descritta dai flag Multiboot.
 
-La suite PMM verifica inoltre che gli estremi della bitmap siano validi e che il frame restituito dal test di allocazione non ricada nell'intervallo occupato dalla bitmap.
+La bitmap PMM usa ora due mappe distinte: una registra i frame fisicamente occupati e una registra esclusivamente quelli ottenuti tramite le funzioni di allocazione del PMM. pmm_free_frame() accetta solo indirizzi allineati e frame attualmente allocati; non può quindi liberare la bitmap, il kernel o altre riserve. Dopo aver marcato disponibili le regioni di tipo 1, il PMM marca nuovamente come occupate tutte le regioni di tipo diverso: in caso di sovrapposizione, la regione riservata prevale. Anche la regione scelta per le due bitmap viene rifiutata se si sovrappone a una regione non disponibile.
 
-**Ambito e limiti:** la nuova logica è stata implementata ma deve ancora superare build e test QEMU nella CI. Le riserve opzionali vengono applicate quando i rispettivi flag Multiboot sono presenti. La configuration table viene prudenzialmente coperta con una pagina; il firmware può descrivere dati ROM con layout specifici che non sono verificabili dal solo test QEMU. Non è ancora presente un test con memory map sintetica contenente buchi e moduli Multiboot artificiali: la selezione di una regione con hole va quindi considerata coperta da revisione del codice, non da fault injection dedicata.
+Il self-test QEMU include anche una memory map sintetica: verifica due intervalli available separati da un buco, una regione riservata sovrapposta alla RAM disponibile e un payload simulato come modulo Multiboot. Verifica inoltre che un frame della bitmap non possa essere liberato, che una liberazione non allineata non modifichi il conteggio, che l'allocazione decrementi i frame liberi di uno e che una liberazione valida seguita da una seconda liberazione non alteri il conteggio.
+
+**Verifica aggiuntiva PMM:** la ricerca delle bitmap ora valuta ogni candidato contro l'intera memory map. Se il primo intervallo disponibile si sovrappone a una regione non disponibile, la ricerca avanza oltre la fine della regione riservata e prova un'altra posizione nello stesso intervallo disponibile; un candidato valido già trovato in un'altra regione non viene perso se una regione successiva non contiene spazio sufficiente. L'area richiesta comprende entrambe le bitmap ed è allineata a pagina.
+
+Il self-test costruisce strutture `multiboot_info_t` e `multiboot_mmap_entry_t` complete in memoria e passa dal parser reale `mmap_walk()`. Verifica il conteggio di due regioni available e una reserved, il rifiuto di una memory map troncata e il caso in cui il primo candidato bitmap collide con una regione reserved: il candidato selezionato deve iniziare subito dopo tale riserva. Restano distinti questi test sintetici dalla validazione di tutte le combinazioni dei flag opzionali e da test su hardware fisico.
+
+**Ambito e limiti:** le riserve opzionali vengono applicate quando i rispettivi flag Multiboot sono presenti. La configuration table viene prudenzialmente coperta con una pagina; il firmware può descrivere dati ROM con layout specifici che non sono verificabili dal solo test QEMU. Il parser verifica dimensioni e confini delle entry della memory map, ma non costituisce una validazione completa di ogni puntatore fisico fornito da un bootloader malformato.
 
 ## Roadmap
 
