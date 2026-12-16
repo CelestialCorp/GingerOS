@@ -359,6 +359,8 @@ static void find_bitmap_candidate_conflict(uint64_t start, uint64_t end,
 static void find_bitmap_region(uint64_t start, uint64_t end,
                                uint32_t type) {
     uint64_t candidate;
+    uint64_t previous_start = selected_bitmap_start;
+    uint64_t previous_end = selected_bitmap_end;
 
     if (type != MULTIBOOT_MEMORY_AVAILABLE || end <= bitmap_search_floor) {
         return;
@@ -374,12 +376,12 @@ static void find_bitmap_region(uint64_t start, uint64_t end,
 
         if (candidate_end <= candidate || candidate_end > end ||
             candidate_end > UINT32_MAX) {
-            return;
+            break;
         }
 
         if (bitmap_overlaps_boot_data(candidate, candidate_end)) {
             if (candidate > UINT64_MAX - FRAME_SIZE) {
-                return;
+                break;
             }
             candidate = align_up_page(candidate + FRAME_SIZE);
             continue;
@@ -390,8 +392,8 @@ static void find_bitmap_region(uint64_t start, uint64_t end,
         bitmap_candidate_conflict_end = 0;
         if (mmap_walk((uint32_t)(uintptr_t)bitmap_info,
                       find_bitmap_candidate_conflict) != 0) {
-            selected_bitmap_start = 0;
-            selected_bitmap_end = 0;
+            selected_bitmap_start = previous_start;
+            selected_bitmap_end = previous_end;
             return;
         }
 
@@ -401,8 +403,10 @@ static void find_bitmap_region(uint64_t start, uint64_t end,
 
         candidate = align_up_page(bitmap_candidate_conflict_end);
     }
-    selected_bitmap_start = 0;
-    selected_bitmap_end = 0;
+
+    /* A failed region must not erase a valid candidate from an earlier one. */
+    selected_bitmap_start = previous_start;
+    selected_bitmap_end = previous_end;
 }
 
 static void reserve_cstring(uint32_t address) {
