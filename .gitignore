@@ -1,5 +1,9 @@
 # Generated kernel, disk image, ISO, and test output
 /build/
+
+# Local IDE and editor metadata
+.idea/
+.build/
 *.o
 *.elf
 *.iso
