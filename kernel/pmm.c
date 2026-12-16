@@ -368,6 +368,10 @@ static void find_bitmap_region(uint64_t start, uint64_t end,
 
     candidate = align_up_page(start > bitmap_search_floor ?
                               start : bitmap_search_floor);
+    if (previous_start != 0 && candidate >= previous_start) {
+        return;
+    }
+
     while (candidate != UINT64_MAX &&
            candidate <= UINT32_MAX &&
            bitmap_required_bytes <= UINT64_MAX - candidate) {
@@ -402,6 +406,9 @@ static void find_bitmap_region(uint64_t start, uint64_t end,
         }
 
         candidate = align_up_page(bitmap_candidate_conflict_end);
+        if (previous_start != 0 && candidate >= previous_start) {
+            break;
+        }
     }
 
     /* A failed region must not erase a valid candidate from an earlier one. */
